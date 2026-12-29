@@ -399,9 +399,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let m = SwitcherModel()
         m.hint = hint
         m.onClose = { [weak self] in self?.closeSwitcher() }
-        m.onOpenSettings = { [weak self] in
+        m.onOpenSettings = { [weak self] permission in
             self?.closeSwitcher()
-            AccessibilityPermissionGuide.shared.openSettings()
+            AccessibilityPermissionGuide.shared.openSettings(for: permission)
         }
         m.onRefresh = { [weak self] in
             self?.model?.reload()

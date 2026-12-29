@@ -85,7 +85,7 @@ final class SwitcherModel: ObservableObject {
     var onSwap: ((WindowIdentity, WindowIdentity) -> Void)?
     var onUndo: (() -> Void)?
     var onClose: (() -> Void)?
-    var onOpenSettings: (() -> Void)?
+    var onOpenSettings: ((PrivacyPermission) -> Void)?
     var onRefresh: (() -> Void)?
     var onNextDisplay: ((ManagedWindow, Int) -> Void)?
     var onFocus: ((ManagedWindow) -> Void)?
@@ -392,7 +392,7 @@ struct SwitcherView: View {
                 .frame(maxWidth: 540)
             HStack(spacing: 12) {
                 Button {
-                    model.onOpenSettings?()
+                    model.onOpenSettings?(.accessibility)
                 } label: {
                     Text("システム設定を開いて許可…")
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
@@ -621,11 +621,13 @@ struct SwitcherView: View {
                             }
                             Spacer(minLength: 4)
                             if #available(macOS 14.0, *) {
-                                WindowPreview(window: w)
-                                    .id(w.id)
-                                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(MadoTheme.accent)
+                                WindowPreview(window: w) {
+                                    model.onOpenSettings?(.screenRecording)
+                                }
+                                .id(w.id)
+                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(MadoTheme.accent)
                             }
                         }
 

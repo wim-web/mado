@@ -7,6 +7,7 @@ import SwiftUI
 @available(macOS 14.0, *)
 struct WindowPreview: View {
     let window: ManagedWindow
+    let openScreenRecordingSettings: () -> Void
     @State private var showing = false
     @State private var image: NSImage?
     @State private var message: String?
@@ -28,9 +29,7 @@ struct WindowPreview: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Button("画面収録の設定を開く") {
                         showing = false
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-                            NSWorkspace.shared.open(url)
-                        }
+                        openScreenRecordingSettings()
                     }
                 } else if let message {
                     Text(message).fixedSize(horizontal: false, vertical: true)
