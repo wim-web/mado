@@ -300,12 +300,8 @@ struct WindowCycleView: View {
             footerHeight = showsPermissionHint ? 29 : ThumbnailLayout.footerHeight
 
             if showsThumbnails {
-                let appearanceSize = CFPreferencesCopyValue("appearanceSize" as CFString,
-                                                            "com.lwouis.alt-tab-macos" as CFString,
-                                                            kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? String
-                let mode = appearanceSize.flatMap(ThumbnailLayout.SizeMode.init(rawValue:)) ?? .medium
                 let thumbnails = ThumbnailLayout(windowSizes: windowSizes, screenSize: screenSize,
-                                                 availableSize: availableSize, mode: mode)
+                                                 availableSize: availableSize, mode: ThumbnailSizePreference.current())
                 content = .thumbnails(thumbnails)
                 panelSize = thumbnails.panelSize
                 viewportHeight = thumbnails.viewportSize.height

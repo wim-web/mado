@@ -5,6 +5,48 @@ final class ThumbnailLayoutTests: XCTestCase {
     private let laptop = CGSize(width: 1512, height: 982)
     private let laptopVisible = CGSize(width: 1512, height: 948)
 
+    func testThumbnailSizePreferenceFollowsAltTabUntilOverriddenAndAfterReset() throws {
+        let madoSuite = "Mado.ThumbnailSizeTests.\(UUID())"
+        let altTabSuite = "Mado.ThumbnailSizeTests.\(UUID())"
+        let mado = try XCTUnwrap(UserDefaults(suiteName: madoSuite))
+        let altTab = try XCTUnwrap(UserDefaults(suiteName: altTabSuite))
+        defer {
+            mado.removePersistentDomain(forName: madoSuite)
+            altTab.removePersistentDomain(forName: altTabSuite)
+        }
+
+        XCTAssertEqual(ThumbnailSizePreference.current(defaults: mado, altTabDefaults: altTab), .medium)
+
+        altTab.set("0", forKey: "appearanceSize")
+        XCTAssertEqual(ThumbnailSizePreference.current(defaults: mado, altTabDefaults: altTab), .small)
+
+        mado.set("3", forKey: ThumbnailSizePreference.key)
+        XCTAssertEqual(ThumbnailSizePreference.current(defaults: mado, altTabDefaults: altTab), .auto)
+        XCTAssertEqual(altTab.object(forKey: "appearanceSize") as? String, "0")
+
+        mado.removeObject(forKey: ThumbnailSizePreference.key)
+        XCTAssertEqual(ThumbnailSizePreference.current(defaults: mado, altTabDefaults: altTab), .small)
+    }
+
+    func testThumbnailSizePreferenceFallsBackForMalformedValues() throws {
+        let madoSuite = "Mado.ThumbnailSizeTests.\(UUID())"
+        let altTabSuite = "Mado.ThumbnailSizeTests.\(UUID())"
+        let mado = try XCTUnwrap(UserDefaults(suiteName: madoSuite))
+        let altTab = try XCTUnwrap(UserDefaults(suiteName: altTabSuite))
+        defer {
+            mado.removePersistentDomain(forName: madoSuite)
+            altTab.removePersistentDomain(forName: altTabSuite)
+        }
+
+        mado.set("invalid", forKey: ThumbnailSizePreference.key)
+        altTab.set("2", forKey: "appearanceSize")
+        XCTAssertEqual(ThumbnailSizePreference.current(defaults: mado, altTabDefaults: altTab), .large)
+
+        mado.set(3, forKey: ThumbnailSizePreference.key)
+        altTab.set("invalid", forKey: "appearanceSize")
+        XCTAssertEqual(ThumbnailSizePreference.current(defaults: mado, altTabDefaults: altTab), .medium)
+    }
+
     func testMediumFitsSingleLaptopWindowAtItsAspectRatio() {
         let layout = ThumbnailLayout(windowSizes: [laptopVisible], screenSize: laptop,
                                      availableSize: laptopVisible, mode: .medium)

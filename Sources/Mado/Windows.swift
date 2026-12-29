@@ -408,6 +408,7 @@ struct PreferencesView: View {
     static let contentSize = NSSize(width: 720, height: 500)
 
     @ObservedObject var model: PrefsModel
+    @AppStorage(ThumbnailSizePreference.key) private var thumbnailSize: ThumbnailLayout.SizeMode?
     @State private var page: PrefsPage = .general
     @State private var hoveredPage: PrefsPage?
     @State private var editedPlacement: CustomPlacement?
@@ -544,6 +545,7 @@ struct PreferencesView: View {
 
     private var generalPage: some View {
         VStack(alignment: .leading, spacing: 10) {
+            thumbnailSizeCard
             card {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -603,6 +605,41 @@ struct PreferencesView: View {
             }
             Spacer(minLength: 0)
             privacyFooter
+        }
+    }
+
+    private var thumbnailSizeCard: some View {
+        card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("サムネイルのサイズ")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(MadoTheme.textPrimary)
+                    Spacer()
+                    if thumbnailSize != nil {
+                        Button("AltTabに合わせる") { thumbnailSize = nil }
+                            .controlSize(.small)
+                    }
+                }
+                .frame(minHeight: 20)
+                Picker("サムネイルのサイズ", selection: Binding(
+                    get: { thumbnailSize ?? ThumbnailSizePreference.inherited },
+                    set: { thumbnailSize = $0 }
+                )) {
+                    Text("小").tag(ThumbnailLayout.SizeMode.small)
+                    Text("中").tag(ThumbnailLayout.SizeMode.medium)
+                    Text("大").tag(ThumbnailLayout.SizeMode.large)
+                    Text("自動").tag(ThumbnailLayout.SizeMode.auto)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.large)
+                .fixedSize()
+                Text("「自動」では、すべての窓が一覧に収まるようにサイズを調整します。")
+                    .font(.system(size: 11.5, design: .rounded))
+                    .foregroundStyle(MadoTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
