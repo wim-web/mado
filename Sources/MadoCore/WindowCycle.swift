@@ -9,8 +9,13 @@ public struct WindowCycle<Target> {
         public let targets: [Target]
         public fileprivate(set) var index: Int
         public fileprivate(set) var isPresented = false
+        fileprivate let focusedIndex: Int?
 
         public var target: Target { targets[index] }
+
+        fileprivate var commitTarget: Target? {
+            targets.count == 1 && focusedIndex == index ? nil : target
+        }
 
         fileprivate mutating func step(_ direction: Direction) {
             let offset = direction == .forward ? 1 : targets.count - 1
@@ -59,19 +64,19 @@ public struct WindowCycle<Target> {
         case .released(let commands): (directions, released) = (commands, true)
         case .idle, .holding: return nil
         }
-        let focus = focusedIndex.flatMap { targets.indices.contains($0) ? $0 : nil }
-        guard let first = directions.first, !targets.isEmpty, targets.count > 1 || focus == nil else {
+        guard let first = directions.first, !targets.isEmpty else {
             cancel()
             return nil
         }
 
+        let focus = focusedIndex.flatMap { targets.indices.contains($0) ? $0 : nil }
         let initialIndex = focus ?? (first == .forward ? targets.count - 1 : 0)
-        var selection = Selection(targets: targets, index: initialIndex)
+        var selection = Selection(targets: targets, index: initialIndex, focusedIndex: focus)
         for direction in directions {
             selection.step(direction)
         }
         phase = released ? .idle : .holding(selection)
-        return released ? selection.target : nil
+        return released ? selection.commitTarget : nil
     }
 
     public mutating func step(_ direction: Direction) {
@@ -100,7 +105,7 @@ public struct WindowCycle<Target> {
             return nil
         case .holding(let selection):
             cancel()
-            return selection.target
+            return selection.commitTarget
         case .idle, .released:
             return nil
         }
