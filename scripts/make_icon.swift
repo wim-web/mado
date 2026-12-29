@@ -3,48 +3,63 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
-let outDir = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "build/AppIcon.iconset"
-try? FileManager.default.createDirectory(atPath: outDir, withIntermediateDirectories: true)
-
-func draw(size: Int) -> CGImage? {
-    let s = CGFloat(size)
-    let cs = CGColorSpaceCreateDeviceRGB()
-    guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-    let margin = s * 0.055
-    let rect = CGRect(x: margin, y: margin, width: s - margin * 2, height: s - margin * 2)
-    let radius = s * 0.22
-    ctx.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
-    ctx.clip()
-    let colors = [CGColor(red: 0.16, green: 0.35, blue: 0.95, alpha: 1), CGColor(red: 0.36, green: 0.20, blue: 0.82, alpha: 1)] as CFArray
-    if let grad = CGGradient(colorsSpace: cs, colors: colors, locations: [0, 1]) {
-        ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: s), end: CGPoint(x: s, y: 0), options: [])
-    }
-    let pad = s * 0.20
-    let gap = s * 0.045
-    let area = CGRect(x: pad, y: pad, width: s - pad * 2, height: s - pad * 2)
-    let leftW = (area.width - gap) * 0.56
-    let rightW = area.width - gap - leftW
-    let r = s * 0.045
-    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.94))
-    ctx.addPath(CGPath(roundedRect: CGRect(x: area.minX, y: area.minY, width: leftW, height: area.height), cornerWidth: r, cornerHeight: r, transform: nil))
-    ctx.fillPath()
-    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.72))
-    let topH = (area.height - gap) * 0.55
-    ctx.addPath(CGPath(roundedRect: CGRect(x: area.minX + leftW + gap, y: area.minY, width: rightW, height: topH), cornerWidth: r, cornerHeight: r, transform: nil))
-    ctx.fillPath()
-    ctx.addPath(CGPath(roundedRect: CGRect(x: area.minX + leftW + gap, y: area.minY + topH + gap, width: rightW, height: area.height - topH - gap), cornerWidth: r, cornerHeight: r, transform: nil))
-    ctx.fillPath()
-    ctx.setFillColor(CGColor(red: 0.16, green: 0.35, blue: 0.95, alpha: 0.85))
-    let dot = s * 0.055
-    ctx.fillEllipse(in: CGRect(x: area.minX + s * 0.045, y: area.maxY - s * 0.045 - dot, width: dot, height: dot))
-    return ctx.makeImage()
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("make_icon: \(message)\n".utf8))
+    exit(EXIT_FAILURE)
 }
 
-func writePNG(_ image: CGImage, to path: String) {
-    let url = URL(fileURLWithPath: path) as CFURL
-    guard let dest = CGImageDestinationCreateWithURL(url, UTType.png.identifier as CFString, 1, nil) else { return }
-    CGImageDestinationAddImage(dest, image, nil)
-    CGImageDestinationFinalize(dest)
+func render(_ master: CGImage, size: Int, colorSpace: CGColorSpace) -> CGImage {
+    guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: colorSpace,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        fail("could not allocate \(size) × \(size) bitmap")
+    }
+    let inset = CGFloat(size) * 0.10
+    let tile = CGRect(x: 0, y: 0, width: size, height: size).insetBy(dx: inset, dy: inset)
+    let radius = tile.width * 0.225
+    context.setShouldAntialias(true)
+    context.interpolationQuality = .high
+    context.addPath(CGPath(roundedRect: tile, cornerWidth: radius, cornerHeight: radius, transform: nil))
+    context.clip()
+    context.draw(master, in: tile)
+    guard let image = context.makeImage() else {
+        fail("could not render \(size) × \(size) bitmap")
+    }
+    return image
+}
+
+func writePNG(_ image: CGImage, to url: URL) {
+    guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+        fail("could not open \(url.path) for writing")
+    }
+    CGImageDestinationAddImage(destination, image, nil)
+    guard CGImageDestinationFinalize(destination) else {
+        fail("could not write \(url.path)")
+    }
+}
+
+let masterPath = "Resources/MadoIcon.png"
+guard FileManager.default.fileExists(atPath: masterPath) else {
+    fail("missing \(masterPath). Run this script from the repository root.")
+}
+let masterURL = URL(fileURLWithPath: masterPath)
+guard let source = CGImageSourceCreateWithURL(masterURL as CFURL, nil),
+      let master = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+    fail("could not decode \(masterPath)")
+}
+guard master.width == master.height else {
+    fail("\(masterPath) must be square (got \(master.width) × \(master.height))")
+}
+guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+    fail("could not open sRGB color space")
+}
+
+let outDir = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "build/AppIcon.iconset"
+let outputURL = URL(fileURLWithPath: outDir, isDirectory: true)
+do {
+    try FileManager.default.createDirectory(at: outputURL, withIntermediateDirectories: true)
+} catch {
+    fail("could not create \(outDir): \(error.localizedDescription)")
 }
 
 let specs: [(String, Int)] = [
@@ -55,6 +70,7 @@ let specs: [(String, Int)] = [
     ("icon_512x512.png", 512), ("icon_512x512@2x.png", 1024),
 ]
 for (name, size) in specs {
-    if let img = draw(size: size) { writePNG(img, to: "\(outDir)/\(name)") }
+    let image = render(master, size: size, colorSpace: colorSpace)
+    writePNG(image, to: outputURL.appendingPathComponent(name))
 }
 print("icon set written to \(outDir)")

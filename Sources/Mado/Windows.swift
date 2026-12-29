@@ -445,14 +445,13 @@ struct PreferencesView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(LinearGradient(colors: [Color(.sRGB, red: 0.58, green: 0.52, blue: 0.98), Color(.sRGB, red: 1.0, green: 0.72, blue: 0.80)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    Image(systemName: "macwindow.on.rectangle")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 30, height: 30)
+                Image(nsImage: NSApp.applicationIconImage)
+                    .renderingMode(.original)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 36, height: 36)
+                    .accessibilityHidden(true)
                 Text("Mado")
                     .font(.system(size: 18, weight: .bold, design: .rounded))
                     .foregroundStyle(MadoTheme.textPrimary)

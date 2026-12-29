@@ -163,9 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func setupStatusItem() {
         if statusItem == nil {
             statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            let image = NSImage(systemSymbolName: "rectangle.split.2x2", accessibilityDescription: "Mado")
-            image?.isTemplate = true
-            statusItem.button?.image = image
+            statusItem.button?.image = MadoIcon.statusImage
         }
         updateStatusButton(hasUpdate: updater.hasUpdate)
         statusItem.menu = buildStatusMenu()
