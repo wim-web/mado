@@ -181,6 +181,30 @@ enum WindowManager {
         }
     }
 
+    static func initialSwitchIndex(in windows: [ManagedWindow], focused: ManagedWindow?) -> Int? {
+        let focusedIndex = focused.flatMap { current in windows.firstIndex { CFEqual($0.ax, current.ax) } }
+        guard !windows.isEmpty,
+              let stack = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return focusedIndex }
+
+        let height = primaryHeight()
+        let frontToBack = stack.compactMap { info -> SwitcherWindowBounds? in
+            guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                  let pid = info[kCGWindowOwnerPID as String] as? NSNumber,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return SwitcherWindowBounds(pid: pid.int32Value, frame: CoordinateConverter.axToAppKit(rect, primaryHeight: height))
+        }
+        let hiddenPIDs = Set(NSWorkspace.shared.runningApplications.filter(\.isHidden).map(\.processIdentifier))
+        let candidates = windows.map { window -> SwitcherWindowBounds? in
+            guard !window.isMinimized, !hiddenPIDs.contains(window.pid) else { return nil }
+            return SwitcherWindowBounds(pid: window.pid, frame: window.frame)
+        }
+        let screen = focused.flatMap { display(containing: $0.frame)?.frame } ?? NSScreen.main?.frame
+        return SwitcherWindowBounds.initialIndex(in: candidates, frontToBack: frontToBack,
+                                                focusedIndex: focusedIndex, preferredScreen: screen)
+    }
+
     static func findWindow(_ identity: WindowIdentity) -> ManagedWindow? {
         enumerateWindows().first { $0.identity == identity }
     }

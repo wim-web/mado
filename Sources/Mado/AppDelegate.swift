@@ -358,7 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case .launcher:
             if focusDimmer.isActive { endFocus() }
             else if panel?.isKeyWindow == true { model?.moveSelection(by: 1) }
-            else { openSwitcher() }
+            else { openSwitcher(selectPrevious: true) }
         case .placement(let id):
             guard let kind = placements.placements.first(where: { $0.id == id }) else { return }
             if panel?.isKeyWindow == true {
@@ -459,7 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
     @objc private func openSwitcherForSwap() { openSwitcher(hint: "入れ替える2つの窓を選び、⌃⌥X を押すか「入れ替え元にする」→ もう一方で「入れ替える」を押してください。", swapMode: true) }
 
-    private func openSwitcher(hint: String = "", swapMode: Bool = false) {
+    private func openSwitcher(hint: String = "", swapMode: Bool = false, selectPrevious: Bool = false) {
         pendingRaise?.cancel()
         if focusDimmer.isActive { endFocus() }
         if let panel, panel.isVisible {
@@ -503,7 +503,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             self?.startFocus(on: w)
         }
         m.reload(select: focused?.identity)
-        if focused == nil, let first = m.windows.first(where: { !$0.isMinimized }) {
+        if selectPrevious, let index = WindowManager.initialSwitchIndex(in: m.windows, focused: focused) {
+            m.selectedIndex = index
+        } else if focused == nil, let first = m.windows.first(where: { !$0.isMinimized }) {
             m.select(first)
         }
         if failedKeys.contains(.launcher) {

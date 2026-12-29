@@ -597,6 +597,9 @@ struct SwitcherView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                     }
+                    .onAppear {
+                        if let w = model.selectedWindow { proxy.scrollTo(w.id, anchor: .center) }
+                    }
                     .onChange(of: model.selectedIndex) { _ in
                         if let w = model.selectedWindow {
                             withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(w.id, anchor: .center) }
