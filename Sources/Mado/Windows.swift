@@ -53,8 +53,7 @@ struct OnboardingView: View {
                     Spacer()
                     if !trusted {
                         Button {
-                            WindowManager.requestAccessibilityPrompt()
-                            WindowManager.openAccessibilitySettings()
+                            AccessibilityPermissionGuide.shared.openSettings()
                             trusted = WindowManager.isAccessibilityTrusted
                         } label: {
                             Text("許可する…")
@@ -561,8 +560,7 @@ struct PreferencesView: View {
             }
             HStack(spacing: 8) {
                 Button {
-                    WindowManager.requestAccessibilityPrompt()
-                    WindowManager.openAccessibilitySettings()
+                    AccessibilityPermissionGuide.shared.openSettings()
                     trusted = WindowManager.isAccessibilityTrusted
                 } label: {
                     Text(trusted ? "システム設定を開く…" : "許可する…")

@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        AccessibilityPermissionGuide.shared.dismiss()
         updateSubscription?.cancel()
         updater.shutdown()
     }
@@ -383,9 +384,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let m = SwitcherModel()
         m.hint = hint
         m.onClose = { [weak self] in self?.closeSwitcher() }
-        m.onOpenSettings = {
-            WindowManager.requestAccessibilityPrompt()
-            WindowManager.openAccessibilitySettings()
+        m.onOpenSettings = { [weak self] in
+            self?.closeSwitcher()
+            AccessibilityPermissionGuide.shared.openSettings()
         }
         m.onRefresh = { [weak self] in
             self?.model?.reload()
