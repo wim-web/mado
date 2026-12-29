@@ -174,7 +174,8 @@ final class WindowCycleController {
         let display = hold.display
         let showsThumbnails = CycleThumbnails.isAvailable
         let viewSelection = WindowCycleView.Selection(index: selection.index)
-        let layout = WindowCycleView.Layout(windowCount: selection.targets.count,
+        let layout = WindowCycleView.Layout(windowSizes: selection.targets.map(\.frame.size),
+                                            screenSize: display.frame.size,
                                             availableSize: display.visibleFrame.size,
                                             showsThumbnails: showsThumbnails)
         let size = layout.panelSize
@@ -277,14 +278,12 @@ struct WindowCycleView: View {
 
     struct Layout {
         enum Content {
-            case thumbnails(columns: Int, previewSize: CGSize)
+            case thumbnails(ThumbnailLayout)
             case icons
         }
 
-        static let padding: CGFloat = 12
-        static let spacing: CGFloat = 8
-        static let tilePadding: CGFloat = 8
-        static let titleHeight: CGFloat = 28
+        static let padding = ThumbnailLayout.panelPadding
+        static let spacing = ThumbnailLayout.spacing
 
         let content: Content
         let panelSize: CGSize
@@ -292,43 +291,35 @@ struct WindowCycleView: View {
         let footerHeight: CGFloat
         let showsPermissionHint: Bool
 
-        init(windowCount: Int, availableSize: CGSize, showsThumbnails: Bool) {
-            let maxWidth = max(1, availableSize.width - 32)
-            let maxHeight = max(1, availableSize.height - 32)
-            let padding = Self.padding * 2
-            let spacing = Self.spacing
+        init(windowSizes: [CGSize], screenSize: CGSize, availableSize: CGSize, showsThumbnails: Bool) {
             if #available(macOS 14.0, *) {
                 showsPermissionHint = !showsThumbnails
             } else {
                 showsPermissionHint = false
             }
-            footerHeight = showsPermissionHint ? 29 : 14
-            let chromeHeight = padding + spacing + footerHeight
-            let heightBudget = max(1, maxHeight - chromeHeight)
+            footerHeight = showsPermissionHint ? 29 : ThumbnailLayout.footerHeight
 
-            let width: CGFloat
             if showsThumbnails {
-                let tilePadding = Self.tilePadding * 2
-                let tileChromeHeight = tilePadding + spacing + Self.titleHeight
-                let tileWidth = max(1, min(220 + tilePadding, maxWidth - padding))
-                let columnsThatFit = Int((max(0, maxWidth - padding) + spacing) / (tileWidth + spacing))
-                let columns = max(1, min(windowCount, columnsThatFit, 5))
-                let rowCount = max(1, (windowCount + columns - 1) / columns)
-                let previewWidth = max(1, tileWidth - tilePadding)
-                let previewHeight = max(1, min(floor(previewWidth * 140 / 220), heightBudget - tileChromeHeight))
-                let tileHeight = previewHeight + tileChromeHeight
-                let rowsThatFit = Int((heightBudget + spacing) / (tileHeight + spacing))
-                let rows = max(1, min(rowCount, rowsThatFit, 3))
-                let previewSize = CGSize(width: previewWidth, height: previewHeight)
-                content = .thumbnails(columns: columns, previewSize: previewSize)
-                width = CGFloat(columns) * (tileWidth + spacing) - spacing + padding
-                viewportHeight = min(heightBudget, CGFloat(rows) * (tileHeight + spacing) - spacing)
+                let appearanceSize = CFPreferencesCopyValue("appearanceSize" as CFString,
+                                                            "com.lwouis.alt-tab-macos" as CFString,
+                                                            kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? String
+                let mode = appearanceSize.flatMap(ThumbnailLayout.SizeMode.init(rawValue:)) ?? .medium
+                let thumbnails = ThumbnailLayout(windowSizes: windowSizes, screenSize: screenSize,
+                                                 availableSize: availableSize, mode: mode)
+                content = .thumbnails(thumbnails)
+                panelSize = thumbnails.panelSize
+                viewportHeight = thumbnails.viewportSize.height
             } else {
+                let maxWidth = max(1, availableSize.width - 32)
+                let maxHeight = max(1, availableSize.height - 32)
+                let padding = Self.padding * 2
+                let chromeHeight = padding + Self.spacing + footerHeight
+                let heightBudget = max(1, maxHeight - chromeHeight)
+                let width = max(showsPermissionHint ? 256 : 0, CGFloat(min(windowSizes.count, 8)) * 116 + padding)
                 content = .icons
-                width = max(showsPermissionHint ? 256 : 0, CGFloat(min(windowCount, 8)) * 116 + padding)
                 viewportHeight = min(heightBudget, 86)
+                panelSize = CGSize(width: min(maxWidth, width), height: min(maxHeight, viewportHeight + chromeHeight))
             }
-            panelSize = CGSize(width: min(maxWidth, width), height: min(maxHeight, viewportHeight + chromeHeight))
         }
     }
 
@@ -341,16 +332,20 @@ struct WindowCycleView: View {
             ScrollViewReader { proxy in
                 Group {
                     switch layout.content {
-                    case let .thumbnails(columns, previewSize):
-                        let tileWidth = previewSize.width + Layout.tilePadding * 2
-                        let grid = Array(repeating: GridItem(.fixed(tileWidth), spacing: Layout.spacing),
-                                         count: columns)
+                    case let .thumbnails(thumbnails):
                         ScrollView(.vertical, showsIndicators: false) {
-                            LazyVGrid(columns: grid, alignment: .leading, spacing: Layout.spacing) {
-                                ForEach(windows.indices, id: \.self) { index in
-                                    thumbnailTile(windows[index], image: selection.images[index],
-                                                  size: previewSize, selected: index == selection.index)
-                                        .id(index)
+                            VStack(spacing: Layout.spacing) {
+                                ForEach(thumbnails.rows, id: \.self) { row in
+                                    HStack(spacing: Layout.spacing) {
+                                        ForEach(row, id: \.self) { index in
+                                            thumbnailTile(windows[index], image: selection.images[index],
+                                                          tile: thumbnails.tiles[index],
+                                                          previewHeight: thumbnails.previewHeight,
+                                                          selected: index == selection.index)
+                                                .id(index)
+                                        }
+                                    }
+                                    .frame(width: thumbnails.viewportSize.width)
                                 }
                             }
                         }
@@ -390,31 +385,33 @@ struct WindowCycleView: View {
         .accessibilityLabel("ウィンドウ切り替え")
     }
 
-    private func thumbnailTile(_ window: ManagedWindow, image: NSImage?, size: CGSize, selected: Bool) -> some View {
+    private func thumbnailTile(_ window: ManagedWindow, image: NSImage?, tile: ThumbnailLayout.Tile,
+                               previewHeight: CGFloat, selected: Bool) -> some View {
         card(selected: selected) {
             VStack(spacing: Layout.spacing) {
                 ZStack {
                     MadoTheme.panelSolid
                     if let image {
                         Image(nsImage: image).resizable().scaledToFit()
+                            .frame(width: tile.imageSize.width, height: tile.imageSize.height)
                     } else {
-                        appIcon(window, size: 52)
+                        appIcon(window, size: min(52, tile.contentWidth, previewHeight))
                     }
                 }
-                .frame(width: size.width, height: size.height)
+                .frame(width: tile.contentWidth, height: previewHeight)
                 .clipShape(RoundedRectangle(cornerRadius: 7))
                 .accessibilityHidden(true)
 
                 HStack(spacing: 7) {
-                    appIcon(window, size: Layout.titleHeight)
+                    appIcon(window, size: ThumbnailLayout.titleHeight)
                     VStack(alignment: .leading, spacing: 2) {
                         labels(window, titleSize: 12)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(width: size.width, height: Layout.titleHeight)
+                .frame(width: tile.contentWidth, height: ThumbnailLayout.titleHeight)
             }
-            .padding(Layout.tilePadding)
+            .padding(ThumbnailLayout.tilePadding)
         }
     }
 
