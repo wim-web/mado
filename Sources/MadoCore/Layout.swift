@@ -18,21 +18,6 @@ public enum LayoutKind: String, Codable, CaseIterable, Sendable {
         case .right60: return "右60%"
         }
     }
-
-    public var keyHint: String {
-        switch self {
-        case .leftHalf: return "⌥←"
-        case .rightHalf: return "⌥→"
-        case .topHalf: return "⌥↑"
-        case .bottomHalf: return "⌥↓"
-        case .maximize: return "⌃⌥M"
-        case .center: return "⌃⌥C"
-        case .left60: return "⌃⌥1"
-        case .right40: return "⌃⌥2"
-        case .left40: return "⌃⌥3"
-        case .right60: return "⌃⌥4"
-        }
-    }
 }
 
 public enum LayoutCalculator {

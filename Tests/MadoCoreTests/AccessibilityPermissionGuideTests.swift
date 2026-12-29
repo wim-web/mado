@@ -3,24 +3,6 @@ import XCTest
 @testable import MadoCore
 
 final class AccessibilityPermissionGuideTests: XCTestCase {
-    func testScreenRecordingGuideUsesScreenRecordingAccessAndSettings() {
-        let permission = PrivacyPermission.screenRecording
-
-        XCTAssertEqual(permission.settingsURL.absoluteString,
-                       "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-        XCTAssertFalse(permission.isGranted(accessibility: { true }, screenRecording: { false }))
-        XCTAssertTrue(permission.isGranted(accessibility: { false }, screenRecording: { true }))
-    }
-
-    func testAccessibilityGuideUsesAccessibilityTrustAndSettings() {
-        let permission = PrivacyPermission.accessibility
-
-        XCTAssertEqual(permission.settingsURL.absoluteString,
-                       "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-        XCTAssertFalse(permission.isGranted(accessibility: { false }, screenRecording: { true }))
-        XCTAssertTrue(permission.isGranted(accessibility: { true }, screenRecording: { false }))
-    }
-
     func testPanelUsesFreeSideOfSettingsWindow() throws {
         let screen = CGRect(x: 0, y: 24, width: 1440, height: 850)
         let settingsOnLeft = CGRect(x: 180, y: 84, width: 800, height: 620)

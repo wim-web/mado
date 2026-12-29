@@ -69,10 +69,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         didSet { defaults.set(lastLayouts, forKey: "lastLayouts") }
     }
     private var pendingScreenRestore: DispatchWorkItem?
-    private var hotKeyError: String?
+    private var placements = PlacementSettings()
+    private var failedKeys = Set<HotKeyAction>()
+    private var unavailable: Set<String> {
+        Set(failedKeys.compactMap { if case .placement(let id) = $0 { return id }; return nil })
+    }
     private let focusDimmer = FocusDimmer()
     private var focusEscMonitor: Any?
     private var focusTimer: Timer?
+    private var pendingRaise: Task<Void, Never>?
 
     private let defaults = UserDefaults.standard
 
@@ -80,19 +85,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         loadPreferences()
         setupMenus()
         setupStatusItem()
-        let err = applyShortcut(shortcut, persist: false)
-        if err != nil {
-            // 保存済みショートカットが使えない場合は既定へフォールバック
-            let fallback = Shortcut.defaultShortcut
-            let e2 = applyShortcut(fallback, persist: true)
-            hotKeyError = e2 ?? "保存されていたショートカットが使用できないため、既定の \(fallback.display) に戻しました。"
-        }
+        registerCurrentKeys()
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         updateSubscription = updater.$hasUpdate.removeDuplicates().sink { [weak self] available in
             self?.updateStatusButton(hasUpdate: available)
         }
         updater.start()
-        DispatchQueue.main.async { [weak self] in self?.showMainWindow() }
+        if !CommandLine.arguments.contains("--background") {
+            DispatchQueue.main.async { [weak self] in self?.showMainWindow() }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -114,7 +115,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
+    func applicationDidResignActive(_ notification: Notification) {
+        if panel != nil { closeSwitcher() }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        hotKeys.unregister()
         AccessibilityPermissionGuide.shared.dismiss()
         updateSubscription?.cancel()
         updater.shutdown()
@@ -124,18 +130,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     // MARK: - Preferences
 
+    private struct Controls: Codable {
+        let launcher: Shortcut
+        let placements: PlacementSettings
+    }
+
     private func loadPreferences() {
-        if let data = defaults.data(forKey: "shortcut"), let s = try? JSONDecoder().decode(Shortcut.self, from: data) {
-            shortcut = s
+        if let data = defaults.data(forKey: "controls"),
+           let saved = try? JSONDecoder().decode(Controls.self, from: data),
+           saved.placements.validationError(launcher: saved.launcher) == nil {
+            placements = saved.placements
+            shortcut = saved.launcher
+        } else if let data = defaults.data(forKey: "shortcut"),
+                  let previous = try? JSONDecoder().decode(Shortcut.self, from: data) {
+            var migrated = PlacementSettings()
+            if let conflict = migrated.match(keyCode: previous.keyCode, modifiers: previous.modifiers) {
+                migrated.setShortcut(nil, for: conflict)
+            }
+            if migrated.validationError(launcher: previous) == nil {
+                shortcut = previous
+                placements = migrated
+            }
         }
         autoRestore = defaults.bool(forKey: "autoRestore")
         lastLayouts = defaults.dictionary(forKey: "lastLayouts") as? [String: String] ?? [:]
-    }
-
-    private func saveShortcut() {
-        if let data = try? JSONEncoder().encode(shortcut) {
-            defaults.set(data, forKey: "shortcut")
-        }
     }
 
     // MARK: - Menus
@@ -226,9 +244,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(.separator())
         let lastItem = NSMenuItem(title: "直前の窓", action: nil, keyEquivalent: "")
         let lastMenu = NSMenu(title: "直前の窓")
-        for kind in LayoutKind.allCases {
-            let item = menuItem("\(kind.title)  (\(kind.keyHint))", #selector(applyLayoutToLast(_:)))
-            item.representedObject = kind.rawValue
+        for kind in placements.placements {
+            let hint = placements.shortcut(for: kind).map { "  (\($0.display))" } ?? ""
+            let item = menuItem(kind.title + hint, #selector(applyLayoutToLast(_:)))
+            item.representedObject = kind.id
             lastMenu.addItem(item)
         }
         lastMenu.addItem(.separator())
@@ -283,24 +302,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     // MARK: - Hot key
 
-    @discardableResult
-    private func applyShortcut(_ new: Shortcut, persist: Bool) -> String? {
-        let previous = shortcut
-        let status = hotKeys.register(keyCode: new.keyCode, modifiers: new.modifiers) { [weak self] in
-            DispatchQueue.main.async { self?.hotKeyPressed() }
+    private func bindings(_ launcher: Shortcut, _ settings: PlacementSettings) -> [HotKeyAction: Shortcut] {
+        var result: [HotKeyAction: Shortcut] = [.launcher: launcher]
+        for placement in settings.placements {
+            result[.placement(placement.id)] = settings.shortcut(for: placement)
         }
-        if status != noErr {
-            _ = hotKeys.register(keyCode: previous.keyCode, modifiers: previous.modifiers) { [weak self] in
-                DispatchQueue.main.async { self?.hotKeyPressed() }
-            }
-            return "このショートカットは他のアプリまたはシステムで使用されています（コード \(status)）。別の組み合わせを選んでください。"
+        return result
+    }
+
+    private func register(_ keys: [HotKeyAction: Shortcut]) -> Set<HotKeyAction> {
+        let failures = hotKeys.update(keys) { [weak self] action in
+            DispatchQueue.main.async { self?.handleHotKey(action) }
         }
-        shortcut = new
-        hotKeyError = nil
-        if persist { saveShortcut() }
+        return Set(failures.keys)
+    }
+
+    private func registerCurrentKeys() {
+        failedKeys = register(bindings(shortcut, placements))
+        updateConflicts()
+    }
+
+    private func updateConflicts() {
+        prefsModel?.unavailable = unavailable
+        prefsModel?.launcherUnavailable = failedKeys.contains(.launcher)
+        model?.unavailable = unavailable
+    }
+
+    private func applyControls(_ launcher: Shortcut, _ settings: PlacementSettings) -> String? {
+        if let error = settings.validationError(launcher: launcher) { return error }
+        guard let data = try? JSONEncoder().encode(Controls(launcher: launcher, placements: settings)) else {
+            return "キーと配置を保存できませんでした。"
+        }
+        let old = bindings(shortcut, placements)
+        let requested = bindings(launcher, settings)
+        let failures = register(requested)
+        if let action = failures.first(where: { old[$0] != requested[$0] }), let key = requested[action] {
+            if prefsModel?.recording != nil { hotKeys.unregister() }
+            else { registerCurrentKeys() }
+            return "\(key.display) を登録できません。別のキーを指定してください。"
+        }
+        failedKeys = failures
+        shortcut = launcher
+        placements = settings
+        defaults.set(data, forKey: "controls")
+        updateConflicts()
+        model?.placements = settings
         setupMenus()
         setupStatusItem()
         return nil
+    }
+
+    private func handleHotKey(_ action: HotKeyAction) {
+        guard prefsModel?.recording == nil, NSApp.modalWindow == nil else { return }
+        switch action {
+        case .launcher:
+            if focusDimmer.isActive { endFocus() }
+            else if panel?.isKeyWindow == true { model?.moveSelection(by: 1) }
+            else { openSwitcher() }
+        case .placement(let id):
+            guard let kind = placements.placements.first(where: { $0.id == id }) else { return }
+            if panel?.isKeyWindow == true {
+                applyLayout(kind, to: model?.selectedWindow, keepOpen: true)
+            } else if !WindowManager.isAccessibilityTrusted {
+                showOnboarding()
+            } else if let window = WindowManager.focusedWindow() {
+                applyLayout(kind, to: window, keepOpen: false)
+            } else {
+                NSSound.beep()
+            }
+        }
     }
 
     // MARK: - Onboarding / Preferences
@@ -338,22 +408,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     @objc private func showPreferences() {
+        closeSwitcher()
         if prefsWindow == nil {
             let pm = PrefsModel(shortcut: shortcut, autoRestore: autoRestore)
-            pm.onTryShortcut = { [weak self] candidate in self?.applyShortcut(candidate, persist: true) }
+            pm.placements = placements
+            pm.unavailable = unavailable
+            pm.launcherUnavailable = failedKeys.contains(.launcher)
+            pm.onApply = { [weak self] in self?.applyControls($0, $1) }
+            pm.onRecordingChange = { [weak self] recording in
+                if recording { self?.hotKeys.unregister() }
+                else { self?.registerCurrentKeys() }
+            }
             pm.onAutoRestoreChange = { [weak self] value in
                 guard let self else { return }
                 self.autoRestore = value
                 self.defaults.set(value, forKey: "autoRestore")
             }
             prefsModel = pm
-            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 390),
+            let win = NSWindow(contentRect: NSRect(origin: .zero, size: PreferencesView.contentSize),
                                styleMask: [.titled, .closable],
                                backing: .buffered, defer: false)
             win.title = "Mado の設定"
             win.isReleasedWhenClosed = false
             win.delegate = self
             win.contentViewController = NSHostingController(rootView: PreferencesView(model: pm))
+            win.setContentSize(PreferencesView.contentSize)
             win.center()
             prefsWindow = win
         }
@@ -374,15 +453,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     // MARK: - Switcher
 
-    /// グローバルショートカット: フォーカス中なら解除、そうでなければ一覧を開く。
-    private func hotKeyPressed() {
-        if focusDimmer.isActive {
-            endFocus()
-        } else {
-            openSwitcher()
-        }
-    }
-
     @objc private func openSwitcherAction() {
         if focusDimmer.isActive { endFocus() }
         openSwitcher()
@@ -390,26 +460,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc private func openSwitcherForSwap() { openSwitcher(hint: "入れ替える2つの窓を選び、⌃⌥X を押すか「入れ替え元にする」→ もう一方で「入れ替える」を押してください。", swapMode: true) }
 
     private func openSwitcher(hint: String = "", swapMode: Bool = false) {
+        pendingRaise?.cancel()
         if focusDimmer.isActive { endFocus() }
         if let panel, panel.isVisible {
             if swapMode { model?.hint = hint }
+            model?.reload()
+            NSApp.activate(ignoringOtherApps: true)
             panel.makeKeyAndOrderFront(nil)
             return
         }
+        let focused = WindowManager.focusedWindow()
         let m = SwitcherModel()
+        m.placements = placements
+        m.unavailable = unavailable
+        m.onPreferences = { [weak self] in self?.showPreferences() }
         m.hint = hint
         m.onClose = { [weak self] in self?.closeSwitcher() }
-        m.onOpenSettings = { [weak self] permission in
+        m.onOpenSettings = { [weak self] in
             self?.closeSwitcher()
-            AccessibilityPermissionGuide.shared.openSettings(for: permission)
+            AccessibilityPermissionGuide.shared.openSettings()
         }
         m.onRefresh = { [weak self] in
             self?.model?.reload()
             self?.model?.setStatus("権限を再確認しました")
         }
-        m.onRaise = { [weak self] w in
-            self?.closeSwitcher()
-            WindowManager.raise(w)
+        m.onRaise = { [weak self] window in
+            self?.raiseWindow(window)
         }
         m.onLayout = { [weak self] kind, w in
             self?.applyLayout(kind, to: w, keepOpen: true)
@@ -426,7 +502,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         m.onFocus = { [weak self] w in
             self?.startFocus(on: w)
         }
-        m.reload()
+        m.reload(select: focused?.identity)
+        if focused == nil, let first = m.windows.first(where: { !$0.isMinimized }) {
+            m.select(first)
+        }
+        if failedKeys.contains(.launcher) {
+            m.setStatus("一覧の起動キーが競合しています。設定で変更してください。", error: true)
+        }
         if swapMode && m.windows.count < 2 {
             m.setStatus("入れ替えには2つ以上の操作可能な窓が必要です", error: true)
         }
@@ -479,7 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func installKeyMonitor() {
         if let m = keyMonitor { NSEvent.removeMonitor(m) }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-            guard let self, let model = self.model, let panel = self.panel, panel.isVisible else { return event }
+            guard let self, let model = self.model, let panel = self.panel, panel.isKeyWindow, event.window === panel else { return event }
             return self.handleKey(event, model: model) ? nil : event
         }
     }
@@ -490,59 +572,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             return false
         }
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let opt = flags.contains(.option)
-        let ctrl = flags.contains(.control)
-        let cmd = flags.contains(.command)
         let key = event.keyCode
+        let binding = HotKeyManager.shortcut(for: event)
+        if let kind = placements.match(keyCode: binding.keyCode, modifiers: binding.modifiers) {
+            applyLayout(kind, to: model.selectedWindow, keepOpen: true)
+            return true
+        }
+        if flags == .option, (123...126).contains(key),
+           let kind = placements.match(keyCode: binding.keyCode, modifiers: Shortcut.control | Shortcut.option),
+           kind.defaultShortcut == placements.shortcut(for: kind) {
+            applyLayout(kind, to: model.selectedWindow, keepOpen: true)
+            return true
+        }
+        switch (flags, key) {
+        case ([], 53): closeSwitcher()
+        case ([], 36), ([], 76): model.activateSelectedWindow()
+        case ([], 125), ([], 48): model.moveSelection(by: 1)
+        case ([], 126), (.shift, 48): model.moveSelection(by: -1)
+        case (.command, 43): showPreferences()
+        case ([.control, .option], 7): model.toggleSwapAnchor()
+        case ([.control, .option], 32), (.command, 6): undoLast(keepOpen: true)
+        case ([.control, .option], 3):
+            if let window = model.selectedWindow { startFocus(on: window) }
+        default: return false
+        }
+        return true
+    }
 
-        if key == 53 { // Esc
-            closeSwitcher()
-            return true
-        }
-        if key == 36 || key == 76 { // Return / Enter
-            if let w = model.selectedWindow {
-                closeSwitcher()
-                WindowManager.raise(w)
-            }
-            return true
-        }
-        if key == 125 { // ↓
-            if opt { applyLayout(.bottomHalf, to: model.selectedWindow, keepOpen: true) }
-            else { model.moveSelection(by: 1) }
-            return true
-        }
-        if key == 126 { // ↑
-            if opt { applyLayout(.topHalf, to: model.selectedWindow, keepOpen: true) }
-            else { model.moveSelection(by: -1) }
-            return true
-        }
-        if key == 123 { // ←
-            if opt { applyLayout(.leftHalf, to: model.selectedWindow, keepOpen: true); return true }
-            return false
-        }
-        if key == 124 { // →
-            if opt { applyLayout(.rightHalf, to: model.selectedWindow, keepOpen: true); return true }
-            return false
-        }
-        if ctrl && opt {
-            switch key {
-            case 46: applyLayout(.maximize, to: model.selectedWindow, keepOpen: true); return true // M
-            case 8: applyLayout(.center, to: model.selectedWindow, keepOpen: true); return true // C
-            case 18: applyLayout(.left60, to: model.selectedWindow, keepOpen: true); return true // 1
-            case 19: applyLayout(.right40, to: model.selectedWindow, keepOpen: true); return true // 2
-            case 20: applyLayout(.left40, to: model.selectedWindow, keepOpen: true); return true // 3
-            case 21: applyLayout(.right60, to: model.selectedWindow, keepOpen: true); return true // 4
-            case 7: model.toggleSwapAnchor(); return true // X
-            case 32: undoLast(keepOpen: true); return true // U
-            case 3: if let w = model.selectedWindow { startFocus(on: w) }; return true // F
-            default: break
+    private func raiseWindow(_ window: ManagedWindow, thenFocus: Bool = false) {
+        closeSwitcher()
+        endFocus()
+        pendingRaise?.cancel()
+        pendingRaise = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            do {
+                try await WindowManager.raise(window)
+                guard !Task.isCancelled else { return }
+                lastWindowIdentity = window.identity
+                if thenFocus { dimOtherWindows(around: window) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                openSwitcher()
+                model?.setStatus(error.localizedDescription, error: true)
             }
         }
-        if cmd && key == 6 { // ⌘Z
-            undoLast(keepOpen: true)
-            return true
-        }
-        return false
     }
 
     // MARK: - Focus dimming
@@ -553,10 +626,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             model?.focusToken += 1
             return
         }
-        closeSwitcher()
-        endFocus()
-        WindowManager.raise(window)
-        lastWindowIdentity = window.identity
+        raiseWindow(window, thenFocus: true)
+    }
+
+    private func dimOtherWindows(around window: ManagedWindow) {
         focusDimmer.show(around: window.frame, targetIdentity: window.identity)
         var lastFrame = window.frame
         focusTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
@@ -635,7 +708,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         alert.runModal()
     }
 
-    private func applyLayout(_ kind: LayoutKind, to window: ManagedWindow?, keepOpen: Bool) {
+    private func applyLayout(_ kind: Placement, to window: ManagedWindow?, keepOpen: Bool) {
         if focusDimmer.isActive { endFocus() }
         guard let w = window else {
             report("窓が選択されていません", error: true, keepOpen: keepOpen)
@@ -649,16 +722,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             report("画面情報を取得できません", error: true, keepOpen: keepOpen)
             return
         }
-        let target = LayoutCalculator.frame(for: kind, visibleFrame: display.visibleFrame, currentFrame: w.frame)
+        let target = kind.frame(visibleFrame: display.visibleFrame, currentFrame: w.frame)
         do {
             try WindowManager.setFrame(target, for: w)
             undoHistory.push(UndoRecord(title: kind.title, changes: [FrameChange(identity: w.identity, frame: w.frame)]))
             lastWindowIdentity = w.identity
+            model?.reload(select: w.identity)
             if keepOpen {
-                model?.reload(select: w.identity)
                 report("「\(w.displayTitle)」を\(kind.title)に配置しました", error: false, keepOpen: true)
-            } else {
-                model?.reload(select: w.identity)
             }
         } catch {
             report("「\(w.displayTitle)」: \(error.localizedDescription)", error: true, keepOpen: keepOpen)
@@ -733,7 +804,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     @objc private func applyLayoutToLast(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let kind = LayoutKind(rawValue: raw) else { return }
+        guard let raw = sender.representedObject as? String, let kind = placements.placements.first(where: { $0.id == raw }) else { return }
         guard let identity = lastWindowIdentity else {
             showAlert("まだ窓を操作していません", informative: "「ウィンドウを選ぶ…」から窓を選んでください。")
             return

@@ -63,8 +63,6 @@ extension Color {
     }
 }
 
-// MARK: - Model (unchanged public surface)
-
 final class SwitcherModel: ObservableObject {
     @Published var windows: [ManagedWindow] = []
     @Published var searchText: String = "" {
@@ -79,13 +77,16 @@ final class SwitcherModel: ObservableObject {
     @Published var swapAnchor: WindowIdentity?
     @Published var focusToken: Int = 0
     @Published var hint: String = ""
+    @Published var placements = PlacementSettings()
+    @Published var unavailable: Set<String> = []
 
     var onRaise: ((ManagedWindow) -> Void)?
-    var onLayout: ((LayoutKind, ManagedWindow) -> Void)?
+    var onLayout: ((Placement, ManagedWindow) -> Void)?
     var onSwap: ((WindowIdentity, WindowIdentity) -> Void)?
     var onUndo: (() -> Void)?
     var onClose: (() -> Void)?
-    var onOpenSettings: ((PrivacyPermission) -> Void)?
+    var onOpenSettings: (() -> Void)?
+    var onPreferences: (() -> Void)?
     var onRefresh: (() -> Void)?
     var onNextDisplay: ((ManagedWindow, Int) -> Void)?
     var onFocus: ((ManagedWindow) -> Void)?
@@ -142,46 +143,40 @@ final class SwitcherModel: ObservableObject {
         statusIsError = error
     }
 
-    func toggleSwapAnchor() {
-        guard let w = selectedWindow else { return }
-        if let anchor = swapAnchor {
-            if anchor == w.identity {
-                swapAnchor = nil
-                setStatus("入れ替えをキャンセルしました")
-            } else if windows.contains(where: { $0.identity == anchor }) {
-                let a = anchor
-                swapAnchor = nil
-                onSwap?(a, w.identity)
-            } else {
-                swapAnchor = w.identity
-                setStatus("入れ替え元に設定しました。もう一方の窓を選んで ⌃⌥X を押してください")
-            }
+    func activateSelectedWindow() {
+        guard let window = selectedWindow else { return }
+        if swapAnchor == nil {
+            onRaise?(window)
         } else {
-            swapAnchor = w.identity
-            setStatus("入れ替え元に設定しました。もう一方の窓を選んで ⌃⌥X を押してください")
+            toggleSwapAnchor()
+        }
+    }
+
+    func toggleSwapAnchor() {
+        guard let window = selectedWindow else { return }
+        if swapAnchor == window.identity {
+            swapAnchor = nil
+            setStatus("入れ替えをキャンセルしました")
+            return
+        }
+        if let reason = window.blockingReason {
+            setStatus(reason, error: true)
+            return
+        }
+        if let anchor = swapAnchor, windows.contains(where: { $0.identity == anchor }) {
+            swapAnchor = nil
+            onSwap?(anchor, window.identity)
+        } else {
+            swapAnchor = window.identity
+            setStatus("入れ替え先の窓をクリックするか、選んで Return を押してください")
         }
     }
 }
 
 // MARK: - Layout glyphs & buttons
 
-func normalizedGlyphRect(_ kind: LayoutKind) -> CGRect {
-    switch kind {
-    case .leftHalf: return CGRect(x: 0, y: 0, width: 0.5, height: 1)
-    case .rightHalf: return CGRect(x: 0.5, y: 0, width: 0.5, height: 1)
-    case .topHalf: return CGRect(x: 0, y: 0.5, width: 1, height: 0.5)
-    case .bottomHalf: return CGRect(x: 0, y: 0, width: 1, height: 0.5)
-    case .left60: return CGRect(x: 0, y: 0, width: 0.6, height: 1)
-    case .right40: return CGRect(x: 0.6, y: 0, width: 0.4, height: 1)
-    case .left40: return CGRect(x: 0, y: 0, width: 0.4, height: 1)
-    case .right60: return CGRect(x: 0.4, y: 0, width: 0.6, height: 1)
-    case .maximize: return CGRect(x: 0, y: 0, width: 1, height: 1)
-    case .center: return CGRect(x: 0.22, y: 0.22, width: 0.56, height: 0.56)
-    }
-}
-
 struct LayoutGlyph: View {
-    let kind: LayoutKind
+    let placement: Placement
     var highlighted: Bool = false
 
     var body: some View {
@@ -189,13 +184,13 @@ struct LayoutGlyph: View {
             let inset: CGFloat = 3
             let w = max(1, geo.size.width - inset * 2)
             let h = max(1, geo.size.height - inset * 2)
-            let r = normalizedGlyphRect(kind)
+            let r = placement.glyphRect
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(MadoTheme.card)
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
                     .fill(highlighted ? MadoTheme.accent : MadoTheme.accent.opacity(0.82))
-                    .frame(width: max(4, w * r.width), height: max(4, h * r.height))
+                    .frame(width: w * r.width, height: h * r.height)
                     .offset(x: inset + w * r.minX, y: inset + h * (1 - r.minY - r.height))
                     .animation(.easeOut(duration: 0.12), value: highlighted)
             }
@@ -217,26 +212,43 @@ struct KeyHint: View {
 }
 
 struct LayoutButton: View {
-    let kind: LayoutKind
+    let placement: Placement
+    let shortcut: Shortcut?
+    let unavailable: Bool
     let enabled: Bool
     let action: () -> Void
+    let onHover: (Bool) -> Void
     @State private var hovering = false
-    var onHover: ((Bool) -> Void)? = nil
+
+    private var shortcutText: String { shortcut?.display ?? "未設定" }
+
+    private var help: String {
+        if unavailable {
+            return "\(placement.title)（\(shortcutText) はグローバルで使用できません）"
+        }
+        return "\(placement.title)（\(shortcutText)）"
+    }
 
     var body: some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                LayoutGlyph(kind: kind, highlighted: hovering && enabled)
+                LayoutGlyph(placement: placement, highlighted: hovering && enabled)
                     .frame(width: 44, height: 30)
-                Text(kind.title)
+                Text(placement.title)
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(MadoTheme.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Text(kind.keyHint)
-                    .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundStyle(MadoTheme.textTertiary)
-                    .lineLimit(1)
+                HStack(spacing: 3) {
+                    if unavailable {
+                        Image(systemName: "exclamationmark.circle")
+                    }
+                    Text(shortcutText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                .foregroundStyle(unavailable ? MadoTheme.danger : MadoTheme.textSecondary)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
@@ -257,8 +269,10 @@ struct LayoutButton: View {
         .opacity(enabled ? 1 : 0.4)
         .onHover { inside in
             hovering = inside
-            onHover?(inside)
+            onHover(inside && enabled)
         }
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -266,12 +280,17 @@ struct LayoutButton: View {
 
 struct MiniDesktop: View {
     let window: ManagedWindow
-    let previewKind: LayoutKind?
+    let rect: CGRect
+    let isPlacementPreview: Bool
 
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
-            let rect = windowRect(in: size)
+            let inset: CGFloat = 5
+            let diagramWidth = max(1, size.width - inset * 2)
+            let diagramHeight = max(1, size.height - inset * 2)
+            let windowWidth = max(1, diagramWidth * rect.width)
+            let windowHeight = max(1, diagramHeight * rect.height)
             ZStack {
                 // Wallpaper
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -284,27 +303,28 @@ struct MiniDesktop: View {
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(Color.white.opacity(0.92))
                     .overlay(alignment: .topLeading) {
-                        HStack(spacing: 2.5) {
-                            Circle().fill(Color(.sRGB, red: 1.0, green: 0.42, blue: 0.38)).frame(width: 4, height: 4)
-                            Circle().fill(Color(.sRGB, red: 1.0, green: 0.76, blue: 0.25)).frame(width: 4, height: 4)
-                            Circle().fill(Color(.sRGB, red: 0.30, green: 0.80, blue: 0.38)).frame(width: 4, height: 4)
-                            Spacer(minLength: 0)
+                        if windowWidth >= 25, windowHeight >= 12 {
+                            HStack(spacing: 2.5) {
+                                Circle().fill(Color(.sRGB, red: 1.0, green: 0.42, blue: 0.38)).frame(width: 4, height: 4)
+                                Circle().fill(Color(.sRGB, red: 1.0, green: 0.76, blue: 0.25)).frame(width: 4, height: 4)
+                                Circle().fill(Color(.sRGB, red: 0.30, green: 0.80, blue: 0.38)).frame(width: 4, height: 4)
+                            }
+                            .padding(4)
                         }
-                        .padding(.horizontal, 4).padding(.top, 4)
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if let icon = window.icon {
+                        if let icon = window.icon, windowWidth >= 22, windowHeight >= 33 {
                             Image(nsImage: icon).resizable().frame(width: 16, height: 16)
                                 .padding(3)
                         }
                     }
                     .overlay(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .stroke(previewKind != nil ? MadoTheme.accent : Color.white.opacity(0.6), lineWidth: previewKind != nil ? 1.6 : 1)
+                            .stroke(isPlacementPreview ? MadoTheme.accent : Color.white.opacity(0.6), lineWidth: isPlacementPreview ? 1.6 : 1)
                     )
                     .shadow(color: Color.black.opacity(0.18), radius: 4, y: 2)
-                    .frame(width: max(14, size.width * rect.width - 10), height: max(12, size.height * rect.height - 10))
-                    .position(x: rect.midX * size.width, y: (1 - rect.midY) * size.height)
+                    .frame(width: windowWidth, height: windowHeight)
+                    .position(x: inset + rect.midX * diagramWidth, y: inset + (1 - rect.midY) * diagramHeight)
                     .animation(.spring(response: 0.28, dampingFraction: 0.78), value: rect)
                 // Little desktop dock dot
                 Capsule()
@@ -326,20 +346,6 @@ struct MiniDesktop: View {
         }
         .blur(radius: 0.6)
     }
-
-    private func windowRect(in size: CGSize) -> CGRect {
-        if let kind = previewKind { return normalizedGlyphRect(kind) }
-        guard let screen = NSScreen.screens.first(where: { $0.frame.intersects(window.frame) }) else {
-            return CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)
-        }
-        let vf = screen.visibleFrame
-        let f = window.frame
-        let x = (f.minX - vf.minX) / max(1, vf.width)
-        let y = (f.minY - vf.minY) / max(1, vf.height)
-        let w = f.width / max(1, vf.width)
-        let h = f.height / max(1, vf.height)
-        return CGRect(x: min(max(0, x), 1), y: min(max(0, y), 1), width: min(max(0.12, w), 1), height: min(max(0.12, h), 1))
-    }
 }
 
 // MARK: - Main switcher view
@@ -347,7 +353,7 @@ struct MiniDesktop: View {
 struct SwitcherView: View {
     @ObservedObject var model: SwitcherModel
     @FocusState private var searchFocused: Bool
-    @State private var hoveredKind: LayoutKind?
+    @State private var hoveredPlacement: Placement?
 
     var body: some View {
         Group {
@@ -361,6 +367,10 @@ struct SwitcherView: View {
         .background(Color.clear)
         .onAppear { focusSearch() }
         .onChange(of: model.focusToken) { _ in focusSearch() }
+        .onChange(of: model.selectedWindow?.isMovable) { movable in
+            if movable != true { hoveredPlacement = nil }
+        }
+        .onChange(of: model.placements) { _ in hoveredPlacement = nil }
     }
 
     private func focusSearch() {
@@ -385,14 +395,14 @@ struct SwitcherView: View {
             Text("アクセシビリティの許可が必要です")
                 .font(.system(size: 22, weight: .bold, design: .rounded))
                 .foregroundStyle(MadoTheme.textPrimary)
-            Text("Mado はウィンドウの一覧取得と、選んだ窓の位置・サイズ変更にのみアクセシビリティを使用します。\nタイトルや画像を外部に送信することはありません。画面収録の許可が必要なのはプレビューだけです。")
+            Text("Mado はウィンドウの一覧取得、切り替え、位置やサイズの変更にアクセシビリティを使用します。")
                 .font(.system(size: 13, design: .rounded))
                 .foregroundStyle(MadoTheme.textSecondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 540)
             HStack(spacing: 12) {
                 Button {
-                    model.onOpenSettings?(.accessibility)
+                    model.onOpenSettings?()
                 } label: {
                     Text("システム設定を開いて許可…")
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
@@ -434,6 +444,10 @@ struct SwitcherView: View {
             }
         )
         .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).stroke(MadoTheme.hairline, lineWidth: 1.2))
+        .overlay(alignment: .topTrailing) {
+            settingsButton
+                .padding(14)
+        }
         .padding(10)
         .shadow(color: Color.black.opacity(0.16), radius: 22, y: 10)
     }
@@ -491,6 +505,7 @@ struct SwitcherView: View {
                 roundToolButton("arrow.left.arrow.right", help: "入れ替え", active: model.swapAnchor != nil) {
                     model.toggleSwapAnchor()
                 }
+                settingsButton
             }
             .padding(.horizontal, 14)
             .padding(.top, 14)
@@ -503,10 +518,10 @@ struct SwitcherView: View {
                 KeyHint(text: "↑↓")
                 Text("選択").footerStyle()
                 KeyHint(text: "↩")
-                Text("前面へ").footerStyle()
+                Text(model.swapAnchor == nil ? "前面へ" : "入れ替え").footerStyle()
                 Spacer(minLength: 0)
                 KeyHint(text: "esc")
-                Text("中止").footerStyle()
+                Text("閉じる").footerStyle()
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
@@ -523,6 +538,12 @@ struct SwitcherView: View {
         .shadow(color: Color.black.opacity(0.14), radius: 20, y: 9)
     }
 
+    private var settingsButton: some View {
+        roundToolButton("gearshape", help: "Mado の設定（⌘,）") {
+            model.onPreferences?()
+        }
+    }
+
     private func roundToolButton(_ symbol: String, help: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
@@ -535,6 +556,7 @@ struct SwitcherView: View {
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(help)
     }
 
     private var windowList: some View {
@@ -563,11 +585,11 @@ struct SwitcherView: View {
                             ForEach(Array(model.filtered.enumerated()), id: \.element.id) { index, window in
                                 WindowRow(window: window,
                                           selected: index == model.selectedIndex,
-                                          isSwapAnchor: model.swapAnchor == window.identity,
+                                          swapAnchor: model.swapAnchor,
                                           onSelect: { model.selectedIndex = index },
-                                          onRaise: {
+                                          onActivate: {
                                               model.selectedIndex = index
-                                              model.onRaise?(window)
+                                              model.activateSelectedWindow()
                                           })
                                 .id(window.id)
                             }
@@ -586,184 +608,153 @@ struct SwitcherView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func targetFrame(for window: ManagedWindow) -> (frame: CGRect, display: DisplayInfo?) {
-        let displays = WindowManager.displays()
-        let display = WindowManager.display(containing: window.frame, in: displays)
-        let base = window.frame
-        guard let kind = hoveredKind, let screen = display else {
-            return (base, display)
+    private func placementDetails(for window: ManagedWindow) -> (frame: CGRect, display: DisplayInfo?, diagramRect: CGRect) {
+        let display = WindowManager.display(containing: window.frame, in: WindowManager.displays())
+        guard let display else {
+            return (window.frame, nil, hoveredPlacement?.glyphRect ?? CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6))
         }
-        let frame = LayoutCalculator.frame(for: kind, visibleFrame: screen.visibleFrame, currentFrame: base)
-        return (frame, WindowManager.display(containing: frame, in: displays) ?? screen)
+        let visible = display.visibleFrame
+        let frame = hoveredPlacement?.frame(visibleFrame: visible, currentFrame: window.frame) ?? window.frame
+        let diagramRect = CGRect(
+            x: (frame.minX - visible.minX) / max(1, visible.width),
+            y: (frame.minY - visible.minY) / max(1, visible.height),
+            width: frame.width / max(1, visible.width),
+            height: frame.height / max(1, visible.height)
+        )
+        return (frame, display, diagramRect)
     }
 
     private var detailPanel: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let w = model.selectedWindow {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        // Header
-                        HStack(spacing: 11) {
-                            if let icon = w.icon {
-                                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 36, height: 36)
-                            } else {
-                                Image(systemName: "macwindow").font(.system(size: 26)).foregroundStyle(MadoTheme.textSecondary).frame(width: 36, height: 36)
-                            }
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(w.appName)
-                                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                                    .foregroundStyle(MadoTheme.textSecondary)
-                                    .lineLimit(1)
-                                Text(w.displayTitle)
-                                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(MadoTheme.textPrimary)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 4)
-                            if #available(macOS 14.0, *) {
-                                WindowPreview(window: w) {
-                                    model.onOpenSettings?(.screenRecording)
-                                }
-                                .id(w.id)
-                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                                .buttonStyle(.plain)
-                                .foregroundStyle(MadoTheme.accent)
-                            }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 11) {
+                        if let icon = w.icon {
+                            Image(nsImage: icon).resizable().interpolation(.high).frame(width: 36, height: 36)
+                        } else {
+                            Image(systemName: "macwindow").font(.system(size: 26)).foregroundStyle(MadoTheme.textSecondary).frame(width: 36, height: 36)
                         }
-
-                        // Mini desktop diagram
-                        HStack(spacing: 12) {
-                            MiniDesktop(window: w, previewKind: hoveredKind)
-                                .frame(width: 150, height: 96)
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(hoveredKind == nil ? "現在の配置" : "配置先のプレビュー")
-                                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(MadoTheme.textTertiary)
-                                Text(hoveredKind?.title ?? "選んだ窓の位置")
-                                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(MadoTheme.textPrimary)
-                                let target = targetFrame(for: w)
-                                Text(String(format: "位置 (%d, %d) ・ サイズ %d × %d", Int(target.frame.minX), Int(target.frame.minY), Int(target.frame.width), Int(target.frame.height)))
-                                    .font(.system(size: 10, weight: .regular, design: .monospaced))
-                                    .foregroundStyle(MadoTheme.textSecondary)
-                                    .lineLimit(2)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if let name = target.display?.name {
-                                    Label(hoveredKind == nil ? "画面: \(name)" : "配置先の画面: \(name)", systemImage: "display")
-                                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                                        .foregroundStyle(MadoTheme.textSecondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(MadoTheme.card.opacity(0.8)))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(MadoTheme.hairline.opacity(0.6), lineWidth: 1))
-
-                        if let reason = w.blockingReason {
-                            Label(reason, systemImage: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                                .foregroundStyle(MadoTheme.danger)
-                                .padding(9)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(MadoTheme.danger.opacity(0.12)))
-                        }
-
-                        // Layout grid
-                        VStack(alignment: .leading, spacing: 7) {
-                            HStack {
-                                Text("配置")
-                                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(MadoTheme.textSecondary)
-                                Spacer()
-                                Text("10 種類 ・ ホバーで移動先を確認")
-                                    .font(.system(size: 10, design: .rounded))
-                                    .foregroundStyle(MadoTheme.textTertiary)
-                            }
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
-                                ForEach(LayoutKind.allCases, id: \.self) { kind in
-                                    LayoutButton(kind: kind, enabled: w.isMovable, action: {
-                                        model.onLayout?(kind, w)
-                                    }, onHover: { inside in
-                                        if inside { hoveredKind = kind }
-                                        else if hoveredKind == kind { hoveredKind = nil }
-                                    })
-                                }
-                            }
-                        }
-
-                        // Primary actions
-                        HStack(spacing: 8) {
-                            Button {
-                                model.onRaise?(w)
-                            } label: {
-                                Label("前面へ", systemImage: "arrow.up.forward.app")
-                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(Capsule().fill(MadoTheme.accent))
-                                    .foregroundStyle(.white)
-                            }
-                            .buttonStyle(.plain)
-                            Button {
-                                model.toggleSwapAnchor()
-                            } label: {
-                                Label(model.swapAnchor == w.identity ? "入れ替え解除" : (model.swapAnchor == nil ? "入れ替え元に" : "この窓と入れ替える"),
-                                      systemImage: "arrow.left.arrow.right")
-                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
-                                    .background(Capsule().fill(MadoTheme.card))
-                                    .foregroundStyle(MadoTheme.textPrimary)
-                                    .overlay(Capsule().stroke(MadoTheme.hairline.opacity(0.6), lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!w.isMovable && model.swapAnchor == nil)
-                        }
-
-                        // Secondary actions row
-                        HStack(spacing: 6) {
-                            smallAction("前の画面", "arrow.left.to.line", enabled: w.isMovable && WindowManager.displays().count > 1) {
-                                model.onNextDisplay?(w, -1)
-                            }
-                            smallAction("隣の画面", "arrow.right.to.line", enabled: w.isMovable && WindowManager.displays().count > 1) {
-                                model.onNextDisplay?(w, 1)
-                            }
-                            smallAction("元に戻す", "arrow.uturn.backward", enabled: true) {
-                                model.onUndo?()
-                            }
-                            smallAction("フォーカス", "circle.dashed", enabled: w.isMovable) {
-                                model.onFocus?(w)
-                            }
-                        }
-
-                        HStack(spacing: 5) {
-                            KeyHint(text: "⌃⌥X")
-                            Text("入れ替え").footerStyle()
-                            Spacer(minLength: 6)
-                            KeyHint(text: "⌃⌥F")
-                            Text("フォーカス").footerStyle()
-                            Spacer(minLength: 6)
-                            KeyHint(text: "⌘Z")
-                            Text("元に戻す").footerStyle()
-                        }
-                        .padding(.top, 1)
-
-                        if let anchor = model.swapAnchor {
-                            let anchorTitle = model.windows.first(where: { $0.identity == anchor })?.displayTitle ?? "?"
-                            Label("入れ替え元: \(anchorTitle)", systemImage: "arrow.left.arrow.right.circle.fill")
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(w.appName)
                                 .font(.system(size: 11, weight: .medium, design: .rounded))
-                                .foregroundStyle(MadoTheme.accent)
+                                .foregroundStyle(MadoTheme.textSecondary)
                                 .lineLimit(1)
-                                .padding(.horizontal, 10).padding(.vertical, 5)
-                                .background(Capsule().fill(MadoTheme.accentSoft))
+                            Text(w.displayTitle)
+                                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                                .foregroundStyle(MadoTheme.textPrimary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                    }
+
+                    let target = placementDetails(for: w)
+                    HStack(spacing: 12) {
+                        MiniDesktop(window: w, rect: target.diagramRect, isPlacementPreview: hoveredPlacement != nil)
+                            .frame(width: 150, height: 96)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(hoveredPlacement == nil ? "現在の配置" : "配置先")
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                                .foregroundStyle(MadoTheme.textTertiary)
+                            Text(hoveredPlacement?.title ?? "選んだ窓の位置")
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .foregroundStyle(MadoTheme.textPrimary)
+                            Text(String(format: "位置 (%d, %d) ・ サイズ %d × %d", Int(target.frame.minX), Int(target.frame.minY), Int(target.frame.width), Int(target.frame.height)))
+                                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                                .foregroundStyle(MadoTheme.textSecondary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let name = target.display?.name {
+                                Label(hoveredPlacement == nil ? "画面: \(name)" : "配置先の画面: \(name)", systemImage: "display")
+                                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                                    .foregroundStyle(MadoTheme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(MadoTheme.card.opacity(0.8)))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(MadoTheme.hairline.opacity(0.6), lineWidth: 1))
+
+                    if let reason = w.blockingReason {
+                        Label(reason, systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                            .foregroundStyle(MadoTheme.danger)
+                            .padding(9)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(MadoTheme.danger.opacity(0.12)))
+                    }
+
+                    placementGrid(for: w)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            model.onRaise?(w)
+                        } label: {
+                            Label("前面へ", systemImage: "arrow.up.forward.app")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(MadoTheme.accent))
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            model.toggleSwapAnchor()
+                        } label: {
+                            Label(model.swapAnchor == w.identity ? "入れ替え解除" : (model.swapAnchor == nil ? "入れ替え元に" : "この窓と入れ替える"),
+                                  systemImage: "arrow.left.arrow.right")
+                                .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(Capsule().fill(MadoTheme.card))
+                                .foregroundStyle(MadoTheme.textPrimary)
+                                .overlay(Capsule().stroke(MadoTheme.hairline.opacity(0.6), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!w.isMovable && model.swapAnchor == nil)
+                    }
+
+                    HStack(spacing: 6) {
+                        smallAction("前の画面", "arrow.left.to.line", enabled: w.isMovable && WindowManager.displays().count > 1) {
+                            model.onNextDisplay?(w, -1)
+                        }
+                        smallAction("隣の画面", "arrow.right.to.line", enabled: w.isMovable && WindowManager.displays().count > 1) {
+                            model.onNextDisplay?(w, 1)
+                        }
+                        smallAction("元に戻す", "arrow.uturn.backward", enabled: true) {
+                            model.onUndo?()
+                        }
+                        smallAction("フォーカス", "circle.dashed", enabled: w.isMovable) {
+                            model.onFocus?(w)
                         }
                     }
-                    .padding(16)
+
+                    HStack(spacing: 5) {
+                        KeyHint(text: "⌃⌥X")
+                        Text("入れ替え").footerStyle()
+                        Spacer(minLength: 6)
+                        KeyHint(text: "⌃⌥F")
+                        Text("フォーカス").footerStyle()
+                        Spacer(minLength: 6)
+                        KeyHint(text: "⌘Z")
+                        Text("元に戻す").footerStyle()
+                    }
+                    .padding(.top, 1)
+
+                    if let anchor = model.swapAnchor {
+                        let anchorTitle = model.windows.first(where: { $0.identity == anchor })?.displayTitle ?? "?"
+                        Label("入れ替え元: \(anchorTitle)", systemImage: "arrow.left.arrow.right.circle.fill")
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(MadoTheme.accent)
+                            .lineLimit(1)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Capsule().fill(MadoTheme.accentSoft))
+                    }
                 }
+                .padding(16)
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "macwindow.on.rectangle")
@@ -775,8 +766,6 @@ struct SwitcherView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-
-            Spacer(minLength: 0)
 
             // Status / hint
             if !model.statusMessage.isEmpty || !model.hint.isEmpty {
@@ -820,6 +809,40 @@ struct SwitcherView: View {
         .shadow(color: Color.black.opacity(0.14), radius: 20, y: 9)
     }
 
+    private func placementGrid(for window: ManagedWindow) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("配置先")
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(MadoTheme.textSecondary)
+                Spacer()
+                Text("ポインタを重ねて移動先を確認")
+                    .font(.system(size: 10, design: .rounded))
+                    .foregroundStyle(MadoTheme.textTertiary)
+            }
+            ScrollView(.vertical) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
+                    ForEach(model.placements.placements) { placement in
+                        LayoutButton(placement: placement,
+                                     shortcut: model.placements.shortcut(for: placement),
+                                     unavailable: model.unavailable.contains(placement.id),
+                                     enabled: window.isMovable,
+                                     action: { model.onLayout?(placement, window) },
+                                     onHover: { inside in
+                                         if inside { hoveredPlacement = placement }
+                                         else if hoveredPlacement == placement { hoveredPlacement = nil }
+                                     })
+                        .onDisappear {
+                            if hoveredPlacement == placement { hoveredPlacement = nil }
+                        }
+                    }
+                }
+                .padding(3)
+            }
+            .frame(maxHeight: .infinity)
+        }
+    }
+
     private func smallAction(_ title: String, _ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
@@ -851,64 +874,92 @@ private extension Text {
 struct WindowRow: View {
     let window: ManagedWindow
     let selected: Bool
-    let isSwapAnchor: Bool
+    let swapAnchor: WindowIdentity?
     let onSelect: () -> Void
-    let onRaise: () -> Void
+    let onActivate: () -> Void
     @State private var hovering = false
 
+    private var activationTitle: String {
+        if swapAnchor == window.identity { return "入れ替えを解除" }
+        if swapAnchor != nil { return "入れ替える" }
+        return "前面へ"
+    }
+
     var body: some View {
-        HStack(spacing: 10) {
-            if let icon = window.icon {
-                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 26, height: 26)
-            } else {
-                Image(systemName: "macwindow")
-                    .font(.system(size: 16))
-                    .foregroundStyle(MadoTheme.textSecondary)
-                    .frame(width: 26, height: 26)
+        HStack(spacing: 4) {
+            Button(action: onActivate) {
+                HStack(spacing: 10) {
+                    if let icon = window.icon {
+                        Image(nsImage: icon).resizable().interpolation(.high).frame(width: 26, height: 26)
+                    } else {
+                        Image(systemName: "macwindow")
+                            .font(.system(size: 16))
+                            .foregroundStyle(MadoTheme.textSecondary)
+                            .frame(width: 26, height: 26)
+                    }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(window.displayTitle)
+                            .font(.system(size: 13.5, weight: selected ? .semibold : .regular, design: .rounded))
+                            .foregroundStyle(MadoTheme.textPrimary)
+                            .lineLimit(1)
+                        Text(window.appName)
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                            .foregroundStyle(MadoTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 2)
+                    if window.isMinimized {
+                        Image(systemName: "minus.circle")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(MadoTheme.textTertiary)
+                            .accessibilityLabel("最小化")
+                    }
+                    if !window.isMovable {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(MadoTheme.danger)
+                            .accessibilityLabel(window.blockingReason ?? "配置できません")
+                    }
+                    if swapAnchor != nil {
+                        rowBadge(swapAnchor == window.identity ? "入れ替え元" : "入れ替える", active: swapAnchor == window.identity)
+                    }
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, 6)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
             }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(window.displayTitle)
-                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular, design: .rounded))
-                    .foregroundStyle(MadoTheme.textPrimary)
-                    .lineLimit(1)
-                Text(window.appName)
-                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(MadoTheme.textSecondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 2)
-            if isSwapAnchor {
-                Text("入れ替え元")
-                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Capsule().fill(MadoTheme.accent))
-            }
-            if window.isMinimized {
-                Image(systemName: "minus.circle")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(MadoTheme.textTertiary)
-                    .help("最小化されています")
-            }
-            if !window.isMovable {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(MadoTheme.danger)
-                    .help(window.blockingReason ?? "")
+            .buttonStyle(.plain)
+            .help("\(window.displayTitle) を\(activationTitle)")
+            .accessibilityLabel("\(window.displayTitle) を\(activationTitle)")
+
+            if swapAnchor == nil {
+                Button(action: onSelect) {
+                    rowBadge("配置", active: selected)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 8)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("配置する窓として選択")
+                .accessibilityLabel("\(window.displayTitle) を配置する窓として選択")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(selected ? MadoTheme.rowSelected : (hovering ? MadoTheme.rowHover : Color.clear))
         )
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onHover { hovering = $0 }
-        .onTapGesture(count: 2) { onRaise() }
-        .onTapGesture { onSelect() }
-        .help(window.blockingReason ?? window.title)
         .animation(.easeOut(duration: 0.10), value: selected)
+    }
+
+    private func rowBadge(_ title: String, active: Bool) -> some View {
+        Text(title)
+            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+            .foregroundStyle(active ? MadoTheme.accent : MadoTheme.textSecondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(active ? MadoTheme.accentSoft : MadoTheme.card))
     }
 }
 

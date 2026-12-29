@@ -110,56 +110,69 @@ enum WindowManager {
         return err == .success && settable.boolValue
     }
 
+    private static func isExternal(_ app: NSRunningApplication) -> Bool {
+        guard !app.isTerminated, app.processIdentifier != getpid() else { return false }
+        if let ownBundle = Bundle.main.bundleIdentifier, ownBundle == app.bundleIdentifier { return false }
+        return true
+    }
+
+    private static func windows(of app: NSRunningApplication, axApp: AXUIElement, matching target: AXUIElement? = nil) -> [ManagedWindow] {
+        guard let rawWindows = axValue(axApp, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
+        var result: [ManagedWindow] = []
+        var titleCounts: [String: Int] = [:]
+        for axWin in rawWindows {
+            let role = axString(axWin, kAXRoleAttribute)
+            guard role == kAXWindowRole || role.isEmpty else { continue }
+            let subrole = axString(axWin, kAXSubroleAttribute)
+            guard subrole.isEmpty || subrole == kAXStandardWindowSubrole || subrole == kAXDialogSubrole else { continue }
+            let title = axString(axWin, kAXTitleAttribute)
+            let ordinal = titleCounts[title, default: 0]
+            titleCounts[title] = ordinal + 1
+            if let target, !CFEqual(axWin, target) { continue }
+            guard let frame = axFrame(axWin), frame.width >= 60, frame.height >= 40 else { continue }
+            let pid = app.processIdentifier
+            let bundleID = app.bundleIdentifier ?? ""
+            result.append(ManagedWindow(
+                identity: WindowIdentity(pid: pid, title: title, ordinal: ordinal),
+                pid: pid,
+                appName: app.localizedName ?? bundleID,
+                bundleID: bundleID,
+                title: title,
+                frame: frame,
+                ax: axWin,
+                icon: app.icon,
+                isMinimized: axBool(axWin, kAXMinimizedAttribute),
+                isFullScreen: axBool(axWin, "AXFullScreen"),
+                canMove: isSettable(axWin, kAXPositionAttribute),
+                canResize: isSettable(axWin, kAXSizeAttribute)
+            ))
+            if target != nil { break }
+        }
+        return result
+    }
+
+    static func focusedWindow() -> ManagedWindow? {
+        guard isAccessibilityTrusted,
+              let focusedApp = axValue(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute),
+              CFGetTypeID(focusedApp) == AXUIElementGetTypeID() else { return nil }
+        let axApp = focusedApp as! AXUIElement
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(axApp, &pid) == .success,
+              let app = NSRunningApplication(processIdentifier: pid), isExternal(app) else { return nil }
+        AXUIElementSetMessagingTimeout(axApp, 0.3)
+        guard let focused = axValue(axApp, kAXFocusedWindowAttribute),
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
+        return windows(of: app, axApp: axApp, matching: (focused as! AXUIElement)).first
+    }
+
     /// 現在の通常ウィンドウを列挙する。Mado 自身・デスクトップ・Dock 等は除外。
     static func enumerateWindows() -> [ManagedWindow] {
         guard isAccessibilityTrusted else { return [] }
-        let ownPID = getpid()
-        let ownBundle = Bundle.main.bundleIdentifier
         var result: [ManagedWindow] = []
-
-        for app in NSWorkspace.shared.runningApplications {
-            guard app.activationPolicy == .regular, app.processIdentifier != ownPID, !app.isTerminated else { continue }
-            let pid = app.processIdentifier
-            let bundleID = app.bundleIdentifier ?? ""
-            if let ownBundle, bundleID == ownBundle { continue }
-            let axApp = AXUIElementCreateApplication(pid)
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && isExternal(app) {
+            let axApp = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(axApp, 0.3)
-            guard let rawWindows = axValue(axApp, kAXWindowsAttribute) as? [AXUIElement] else { continue }
-            var titleCounts: [String: Int] = [:]
-            for axWin in rawWindows {
-                let role = axString(axWin, kAXRoleAttribute)
-                guard role == kAXWindowRole || role.isEmpty else { continue }
-                let subrole = axString(axWin, kAXSubroleAttribute)
-                if !subrole.isEmpty && subrole != kAXStandardWindowSubrole && subrole != "AXDialog" { continue }
-                let title = axString(axWin, kAXTitleAttribute)
-                let ordinal = titleCounts[title, default: 0]
-                titleCounts[title] = ordinal + 1
-                let minimized = axBool(axWin, kAXMinimizedAttribute)
-                let fullScreen = axBool(axWin, "AXFullScreen")
-                guard let frame = axFrame(axWin) else {
-                    if minimized { continue }
-                    continue
-                }
-                // 極端に小さいウィンドウ（ツールチップ等）は除外
-                guard frame.width >= 60, frame.height >= 40 else { continue }
-                let canMove = isSettable(axWin, kAXPositionAttribute)
-                let canResize = isSettable(axWin, kAXSizeAttribute)
-                let identity = WindowIdentity(pid: pid, title: title, ordinal: ordinal)
-                result.append(ManagedWindow(
-                    identity: identity,
-                    pid: pid,
-                    appName: app.localizedName ?? bundleID,
-                    bundleID: bundleID,
-                    title: title,
-                    frame: frame,
-                    ax: axWin,
-                    icon: app.icon,
-                    isMinimized: minimized,
-                    isFullScreen: fullScreen,
-                    canMove: canMove,
-                    canResize: canResize
-                ))
-            }
+            result.append(contentsOf: windows(of: app, axApp: axApp))
         }
         return result.sorted {
             if $0.appName != $1.appName { return $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending }
@@ -172,11 +185,14 @@ enum WindowManager {
         enumerateWindows().first { $0.identity == identity }
     }
 
-    private static func close(_ actual: CGRect, _ target: CGRect, tolerance: CGFloat = 6) -> Bool {
-        abs(actual.minX - target.minX) <= tolerance &&
-        abs(actual.minY - target.minY) <= tolerance &&
-        abs(actual.width - target.width) <= tolerance &&
-        abs(actual.height - target.height) <= tolerance
+    @MainActor
+    private static func waitUntil(_ predicate: () -> Bool) async throws -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.6
+        while !predicate() {
+            if ProcessInfo.processInfo.systemUptime >= deadline { return false }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        return true
     }
 
     /// ウィンドウを AppKit 座標の矩形へ移動・リサイズする。不可なら理由付きで throw。
@@ -189,50 +205,52 @@ enum WindowManager {
         guard let pVal = AXValueCreate(.cgPoint, &point), let sVal = AXValueCreate(.cgSize, &size) else {
             throw WindowError.axFailure("配置計算に失敗しました")
         }
-        // サイズ → 位置。ウィンドウによっては順序や再試行が必要。
-        let eSize = AXUIElementSetAttributeValue(window.ax, kAXSizeAttribute as CFString, sVal)
-        let ePos = AXUIElementSetAttributeValue(window.ax, kAXPositionAttribute as CFString, pVal)
-        if eSize != .success || ePos != .success {
-            let ePos2 = AXUIElementSetAttributeValue(window.ax, kAXPositionAttribute as CFString, pVal)
-            let eSize2 = AXUIElementSetAttributeValue(window.ax, kAXSizeAttribute as CFString, sVal)
-            if ePos2 != .success || eSize2 != .success {
-                throw WindowError.axFailure("この窓は位置またはサイズの変更を拒否しました")
+        do {
+            try FrameAdjustment.apply(target: target, read: { axFrame(window.ax) }) { step in
+                let attribute = step == .position ? kAXPositionAttribute : kAXSizeAttribute
+                let value = step == .position ? pVal : sVal
+                return AXUIElementSetAttributeValue(window.ax, attribute as CFString, value) == .success
             }
-        }
-        guard let after = axFrame(window.ax) else {
-            throw WindowError.axFailure("窓の位置を確認できませんでした")
-        }
-        if !close(after, target) {
-            // 位置ずれを補正（最小サイズ制約などでサイズが異なる場合は位置だけ合わせる）
-            _ = AXUIElementSetAttributeValue(window.ax, kAXPositionAttribute as CFString, pVal)
-            if let retry = axFrame(window.ax) {
-                if !close(retry, target) {
-                    // アプリ側の最小サイズ制約でサイズが違うだけなら許容する
-                    let sizeOK = abs(retry.width - target.width) <= 6 && abs(retry.height - target.height) <= 6
-                    let posOK = abs(retry.minX - target.minX) <= 6 && abs(retry.minY - target.minY) <= 6
-                    if !(posOK && (sizeOK || retry.width >= target.width - 6 || retry.height >= target.height - 6)) {
-                        throw WindowError.axFailure("この窓は指定した位置・サイズに移動できませんでした")
-                    }
-                }
-            }
+        } catch FrameAdjustment.Failure.closed {
+            throw WindowError.closed
+        } catch FrameAdjustment.Failure.rejected {
+            throw WindowError.axFailure("この窓は位置またはサイズの変更を拒否しました")
+        } catch {
+            throw WindowError.axFailure("この窓は指定した位置・サイズに移動できませんでした")
         }
     }
 
     /// 窓を前面へ。最小化されていれば戻す。
-    static func raise(_ window: ManagedWindow) {
-        if window.isMinimized {
-            _ = AXUIElementSetAttributeValue(window.ax, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-        }
-        if let app = NSRunningApplication(processIdentifier: window.pid) {
-            app.activate(options: [.activateAllWindows])
-        }
-        AXUIElementPerformAction(window.ax, kAXRaiseAction as CFString)
+    @MainActor
+    static func raise(_ window: ManagedWindow) async throws {
+        guard isAccessibilityTrusted else { throw WindowError.notMovable("アクセシビリティの許可がありません") }
+        guard let app = NSRunningApplication(processIdentifier: window.pid), !app.isTerminated,
+              axValue(window.ax, kAXRoleAttribute) != nil else { throw WindowError.closed }
         let axApp = AXUIElementCreateApplication(window.pid)
-        _ = AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    }
+        AXUIElementSetMessagingTimeout(axApp, 0.3)
+        if app.isHidden { app.unhide() }
+        if axBool(window.ax, kAXMinimizedAttribute) {
+            guard AXUIElementSetAttributeValue(window.ax, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success else {
+                throw WindowError.axFailure("最小化された窓を元に戻せませんでした")
+            }
+        }
 
-    /// 最新の一覧から同じ識別子の窓を再取得する（配置後の frame 更新・閉じた窓の検出）。
-    static func refreshed(_ window: ManagedWindow, in list: [ManagedWindow]) -> ManagedWindow? {
-        list.first { $0.identity == window.identity }
+        _ = AXUIElementSetAttributeValue(window.ax, kAXMainAttribute as CFString, kCFBooleanTrue)
+        if #available(macOS 14, *), NSApp.isActive {
+            NSApp.yieldActivation(to: app)
+            app.activate(from: .current, options: [])
+        } else {
+            app.activate(options: [])
+        }
+        _ = AXUIElementSetAttributeValue(axApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        guard try await waitUntil({ axBool(axApp, kAXFrontmostAttribute) }) else {
+            throw WindowError.axFailure("選んだアプリを前面にできませんでした")
+        }
+        _ = AXUIElementSetAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, window.ax)
+        _ = AXUIElementPerformAction(window.ax, kAXRaiseAction as CFString)
+        guard try await waitUntil({
+            guard let focused = axValue(axApp, kAXFocusedWindowAttribute) else { return false }
+            return CFEqual(focused, window.ax)
+        }) else { throw WindowError.axFailure("選んだ窓にフォーカスを移せませんでした") }
     }
 }
