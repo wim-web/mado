@@ -136,6 +136,23 @@ final class WindowCycleTests: XCTestCase {
                                                             focusedIndex: 2, display: display), [2])
     }
 
+    func testPointerDisplayFallsBackToOtherVisibleWindowsWhenItHasNoAlternative() {
+        let upperDisplay = display.offsetBy(dx: -40, dy: display.height)
+        let upperWindow = SwitcherWindowBounds(pid: 1, frame: upperDisplay.insetBy(dx: 20, dy: 20))
+        let front = bounds(pid: 2, x: 8)
+        let back = bounds(pid: 3, x: 24)
+        let candidates = [back, upperWindow, front].map { WindowCycleCandidate(bounds: $0) }
+        let stack = [front, upperWindow, back]
+
+        XCTAssertEqual(WindowCycleCandidate.orderedIndices(in: candidates, frontToBack: stack,
+                                                            focusedIndex: 1, display: upperDisplay), [1, 2, 0])
+        let emptyDisplay = display.offsetBy(dx: display.width, dy: 0)
+        XCTAssertEqual(WindowCycleCandidate.orderedIndices(in: candidates, frontToBack: stack,
+                                                            focusedIndex: 1, display: emptyDisplay), [1, 2, 0])
+        XCTAssertEqual(WindowCycleCandidate.orderedIndices(in: candidates, frontToBack: stack,
+                                                            focusedIndex: 2, display: upperDisplay), [1])
+    }
+
     private let display = CGRect(x: 0, y: 0, width: 200, height: 200)
 
     private func bounds(pid: Int32, x: CGFloat) -> SwitcherWindowBounds {
