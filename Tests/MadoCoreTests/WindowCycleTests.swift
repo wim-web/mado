@@ -136,7 +136,7 @@ final class WindowCycleTests: XCTestCase {
                                                             focusedIndex: 2, display: display), [2])
     }
 
-    func testPointerDisplayFallsBackToOtherVisibleWindowsWhenItHasNoAlternative() {
+    func testOnlyWindowsOnThePointerDisplayAreCandidates() {
         let upperDisplay = display.offsetBy(dx: -40, dy: display.height)
         let upperWindow = SwitcherWindowBounds(pid: 1, frame: upperDisplay.insetBy(dx: 20, dy: 20))
         let front = bounds(pid: 2, x: 8)
@@ -145,12 +145,23 @@ final class WindowCycleTests: XCTestCase {
         let stack = [front, upperWindow, back]
 
         XCTAssertEqual(WindowCycleCandidate.orderedIndices(in: candidates, frontToBack: stack,
-                                                            focusedIndex: 1, display: upperDisplay), [1, 2, 0])
+                                                            focusedIndex: 1, display: upperDisplay), [1])
         let emptyDisplay = display.offsetBy(dx: display.width, dy: 0)
         XCTAssertEqual(WindowCycleCandidate.orderedIndices(in: candidates, frontToBack: stack,
-                                                            focusedIndex: 1, display: emptyDisplay), [1, 2, 0])
+                                                            focusedIndex: 1, display: emptyDisplay), [])
         XCTAssertEqual(WindowCycleCandidate.orderedIndices(in: candidates, frontToBack: stack,
                                                             focusedIndex: 2, display: upperDisplay), [1])
+        XCTAssertEqual(WindowCycleCandidate.orderedIndices(in: candidates, frontToBack: stack,
+                                                            focusedIndex: 1, display: display), [2, 0])
+    }
+
+    func testWindowMustOverlapTheDisplayBeyondItsEdge() {
+        let touches = bounds(pid: 1, x: display.maxX)
+        let straddles = bounds(pid: 2, x: display.maxX - 1)
+        let candidates = [touches, straddles].map { WindowCycleCandidate(bounds: $0) }
+
+        XCTAssertEqual(WindowCycleCandidate.orderedIndices(in: candidates, frontToBack: [touches, straddles],
+                                                            focusedIndex: 1, display: display), [1])
     }
 
     private let display = CGRect(x: 0, y: 0, width: 200, height: 200)

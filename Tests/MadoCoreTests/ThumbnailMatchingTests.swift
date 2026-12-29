@@ -53,13 +53,40 @@ final class ThumbnailMatchingTests: XCTestCase {
         XCTAssertEqual(match([appKit("Document")], [topLeft("Another document")]), [:])
     }
 
+    func testMatchesChromeProfileAndStatusTitlesForAUniquePair() {
+        let page = "Issue 87 - Project [Q&A]"
+        for suffix in [" - Google Chrome - Work", " - Playing audio - Google Chrome - Personal"] {
+            let candidate = appKit(page + suffix, bundleID: "com.google.Chrome")
+            XCTAssertEqual(match([candidate], [topLeft(page)]), [0: 0], suffix)
+        }
+    }
+
+    func testRejectsPartialOrConflictingChromeTitles() {
+        let source = topLeft("Issue 87")
+        for title in ["Issue 870 - Google Chrome - Work", "Other - Issue 87 - Google Chrome - Work",
+                      "Issue 87 - Work", "Issue 87 - Google Chrome Canary - Work",
+                      "Issue 87 - Google Chrome - ", "Issue 87 -  - Google Chrome - Work"] {
+            XCTAssertEqual(match([appKit(title, bundleID: "com.google.Chrome")], [source]), [:], title)
+        }
+        let otherApp = appKit("Issue 87 - Google Chrome - Work", bundleID: "com.example.Editor")
+        XCTAssertEqual(match([otherApp], [source]), [:])
+    }
+
+    func testRequiresAUniquePairForChromeProfileTitles() {
+        let chrome = appKit("Issue 87 - Google Chrome - Work", bundleID: "com.google.Chrome")
+        let source = topLeft("Issue 87")
+        XCTAssertEqual(match([chrome], [source, topLeft("Other")]), [:])
+        XCTAssertEqual(match([chrome, appKit("Other")], [source]), [:])
+    }
+
     private func match(_ candidates: [ThumbnailMatching.Window],
                        _ sources: [ThumbnailMatching.Window]) -> [Int: Int] {
         ThumbnailMatching.matchedIndices(for: candidates, in: sources, primaryHeight: 900)
     }
 
-    private func appKit(_ title: String?) -> ThumbnailMatching.Window {
-        window(frame: CGRect(x: 30, y: 580, width: 220, height: 180), title: title)
+    private func appKit(_ title: String?, bundleID: String? = nil) -> ThumbnailMatching.Window {
+        ThumbnailMatching.Window(pid: 11, frame: CGRect(x: 30, y: 580, width: 220, height: 180),
+                                 title: title)
     }
 
     private func topLeft(_ title: String?) -> ThumbnailMatching.Window {
