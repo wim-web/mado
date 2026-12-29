@@ -879,76 +879,75 @@ struct WindowRow: View {
     let onActivate: () -> Void
     @State private var hovering = false
 
-    private var activationTitle: String {
+    private var singleClickAction: () -> Void {
+        swapAnchor == nil ? onSelect : onActivate
+    }
+
+    private var actionHint: String {
         if swapAnchor == window.identity { return "入れ替えを解除" }
-        if swapAnchor != nil { return "入れ替える" }
-        return "前面へ"
+        if swapAnchor != nil { return "この窓と入れ替える" }
+        return "配置する窓として選択"
     }
 
     var body: some View {
-        HStack(spacing: 4) {
-            Button(action: onActivate) {
-                HStack(spacing: 10) {
-                    if let icon = window.icon {
-                        Image(nsImage: icon).resizable().interpolation(.high).frame(width: 26, height: 26)
-                    } else {
-                        Image(systemName: "macwindow")
-                            .font(.system(size: 16))
-                            .foregroundStyle(MadoTheme.textSecondary)
-                            .frame(width: 26, height: 26)
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(window.displayTitle)
-                            .font(.system(size: 13.5, weight: selected ? .semibold : .regular, design: .rounded))
-                            .foregroundStyle(MadoTheme.textPrimary)
-                            .lineLimit(1)
-                        Text(window.appName)
-                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                            .foregroundStyle(MadoTheme.textSecondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 2)
-                    if window.isMinimized {
-                        Image(systemName: "minus.circle")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(MadoTheme.textTertiary)
-                            .accessibilityLabel("最小化")
-                    }
-                    if !window.isMovable {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(MadoTheme.danger)
-                            .accessibilityLabel(window.blockingReason ?? "配置できません")
-                    }
-                    if swapAnchor != nil {
-                        rowBadge(swapAnchor == window.identity ? "入れ替え元" : "入れ替える", active: swapAnchor == window.identity)
-                    }
-                }
-                .padding(.leading, 10)
-                .padding(.trailing, 6)
-                .padding(.vertical, 8)
-                .contentShape(Rectangle())
+        HStack(spacing: 10) {
+            if let icon = window.icon {
+                Image(nsImage: icon).resizable().interpolation(.high).frame(width: 26, height: 26)
+            } else {
+                Image(systemName: "macwindow")
+                    .font(.system(size: 16))
+                    .foregroundStyle(MadoTheme.textSecondary)
+                    .frame(width: 26, height: 26)
             }
-            .buttonStyle(.plain)
-            .help("\(window.displayTitle) を\(activationTitle)")
-            .accessibilityLabel("\(window.displayTitle) を\(activationTitle)")
-
-            if swapAnchor == nil {
-                Button(action: onSelect) {
-                    rowBadge("配置", active: selected)
-                        .padding(.trailing, 8)
-                        .padding(.vertical, 8)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("配置する窓として選択")
-                .accessibilityLabel("\(window.displayTitle) を配置する窓として選択")
+            VStack(alignment: .leading, spacing: 1) {
+                Text(window.displayTitle)
+                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular, design: .rounded))
+                    .foregroundStyle(MadoTheme.textPrimary)
+                    .lineLimit(1)
+                Text(window.appName)
+                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(MadoTheme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 2)
+            if window.isMinimized {
+                Image(systemName: "minus.circle")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(MadoTheme.textTertiary)
+                    .accessibilityLabel("最小化")
+            }
+            if !window.isMovable {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(MadoTheme.danger)
+                    .accessibilityLabel(window.blockingReason ?? "配置できません")
+            }
+            if swapAnchor != nil {
+                rowBadge(swapAnchor == window.identity ? "入れ替え元" : "入れ替える", active: swapAnchor == window.identity)
             }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(selected ? MadoTheme.rowSelected : (hovering ? MadoTheme.rowHover : Color.clear))
         )
+        .contentShape(Rectangle())
+        .gesture(
+            TapGesture(count: 2).onEnded(onActivate)
+                .exclusively(before: TapGesture().onEnded(singleClickAction))
+        )
+        .help(swapAnchor == nil ? "クリックで選択、ダブルクリックで前面へ" : actionHint)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(actionHint)
+        .accessibilityAction(.default, singleClickAction)
+        .accessibilityActions {
+            if swapAnchor == nil {
+                Button("前面へ", action: onActivate)
+            }
+        }
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.10), value: selected)
     }
