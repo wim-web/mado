@@ -2,14 +2,41 @@ import AppKit
 import ApplicationServices
 import SwiftUI
 
+public enum PrivacyPermission: String {
+    case accessibility = "Privacy_Accessibility"
+    case screenRecording = "Privacy_ScreenCapture"
+
+    var settingsURL: URL {
+        URL(string: "x-apple.systempreferences:com.apple.preference.security?\(rawValue)")!
+    }
+
+    private var name: String {
+        switch self {
+        case .accessibility: return "アクセシビリティ"
+        case .screenRecording: return "画面収録"
+        }
+    }
+
+    var title: String { "\(name)の許可" }
+    var dragHelp: String { "アイコンを「\(name)」の一覧へドラッグ" }
+
+    func isGranted(accessibility: () -> Bool = AXIsProcessTrusted,
+                   screenRecording: () -> Bool = CGPreflightScreenCaptureAccess) -> Bool {
+        switch self {
+        case .accessibility: return accessibility()
+        case .screenRecording: return screenRecording()
+        }
+    }
+}
+
 @MainActor
 public final class AccessibilityPermissionGuide {
     public static let shared = AccessibilityPermissionGuide()
 
     private static let settingsBundleID = "com.apple.systempreferences"
-    private static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
 
     private struct Session {
+        let permission: PrivacyPermission
         let openedAt: TimeInterval
         var lastWindowAt: TimeInterval?
     }
@@ -20,13 +47,14 @@ public final class AccessibilityPermissionGuide {
 
     private init() {}
 
-    public func openSettings() {
-        guard NSWorkspace.shared.open(Self.settingsURL), !AXIsProcessTrusted() else {
+    public func openSettings(for permission: PrivacyPermission = .accessibility) {
+        guard NSWorkspace.shared.open(permission.settingsURL) else {
             dismiss()
             return
         }
 
-        session = Session(openedAt: ProcessInfo.processInfo.systemUptime)
+        if let session, session.permission != permission { dismiss() }
+        session = Session(permission: permission, openedAt: ProcessInfo.processInfo.systemUptime)
         if timer == nil {
             let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.update() }
@@ -46,12 +74,12 @@ public final class AccessibilityPermissionGuide {
     }
 
     private func update() {
-        if AXIsProcessTrusted() {
+        guard let session else { return }
+        if session.permission.isGranted() {
             dismiss()
             return
         }
 
-        guard let session else { return }
         let now = ProcessInfo.processInfo.systemUptime
         guard let settings = NSRunningApplication.runningApplications(withBundleIdentifier: Self.settingsBundleID).first,
               settings.isActive else {
@@ -103,7 +131,9 @@ public final class AccessibilityPermissionGuide {
             let bundle = Bundle.main
             let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
                 ?? bundle.bundleURL.deletingPathExtension().lastPathComponent
-            guide = AccessibilityDragPanel(bundleURL: bundle.bundleURL, appName: name) { [weak self] in
+            guide = AccessibilityDragPanel(
+                permission: session.permission, bundleURL: bundle.bundleURL, appName: name
+            ) { [weak self] in
                 self?.dismiss()
             }
             panel = guide
@@ -195,14 +225,14 @@ enum AccessibilityDragPlacement {
 
 @MainActor
 final class AccessibilityDragPanel: NSPanel {
-    init(bundleURL: URL, appName: String, onClose: @escaping () -> Void) {
+    init(permission: PrivacyPermission, bundleURL: URL, appName: String, onClose: @escaping () -> Void) {
         super.init(
             contentRect: CGRect(origin: .zero, size: AccessibilityDragPlacement.panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        title = "アクセシビリティの許可"
+        title = permission.title
         level = .floating
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
         hidesOnDeactivate = false
@@ -213,6 +243,7 @@ final class AccessibilityDragPanel: NSPanel {
         isReleasedWhenClosed = false
 
         let hosting = NSHostingView(rootView: AccessibilityGuideContent(
+            permission: permission,
             bundleURL: bundleURL,
             appName: appName,
             icon: NSWorkspace.shared.icon(forFile: bundleURL.path),
@@ -227,6 +258,7 @@ final class AccessibilityDragPanel: NSPanel {
 }
 
 private struct AccessibilityGuideContent: View {
+    let permission: PrivacyPermission
     let bundleURL: URL
     let appName: String
     let icon: NSImage
@@ -248,7 +280,7 @@ private struct AccessibilityGuideContent: View {
                             Image(systemName: "lock.shield.fill")
                                 .foregroundStyle(Color.accentColor)
                                 .accessibilityHidden(true)
-                            Text("アクセシビリティの許可")
+                            Text(permission.title)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                             Spacer(minLength: 0)
@@ -306,9 +338,9 @@ private struct AccessibilityGuideContent: View {
         }
         .accessibilityHidden(true)
         .overlay {
-            GuideDragView(bundleURL: bundleURL, appName: appName, icon: icon)
+            GuideDragView(bundleURL: bundleURL, appName: appName, icon: icon, dragHelp: permission.dragHelp)
         }
-        .help(compact ? "一覧にある場合はスイッチをオンにします。" : "アイコンを「アクセシビリティ」の一覧へドラッグ")
+        .help(compact ? "一覧にある場合はスイッチをオンにします。" : permission.dragHelp)
     }
 }
 
@@ -345,9 +377,10 @@ private struct GuideDragView: NSViewRepresentable {
     let bundleURL: URL
     let appName: String
     let icon: NSImage
+    let dragHelp: String
 
     func makeNSView(context: Context) -> AccessibilityAppDragSource {
-        AccessibilityAppDragSource(bundleURL: bundleURL, appName: appName, icon: icon)
+        AccessibilityAppDragSource(bundleURL: bundleURL, appName: appName, icon: icon, dragHelp: dragHelp)
     }
 
     func updateNSView(_ view: AccessibilityAppDragSource, context: Context) {}
@@ -358,14 +391,14 @@ final class AccessibilityAppDragSource: NSView, NSDraggingSource {
     private let bundleURL: URL
     private let icon: NSImage
 
-    init(bundleURL: URL, appName: String, icon: NSImage) {
+    init(bundleURL: URL, appName: String, icon: NSImage, dragHelp: String) {
         self.bundleURL = bundleURL
         self.icon = icon
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(appName)
-        setAccessibilityHelp("アイコンを「アクセシビリティ」の一覧へドラッグ")
+        setAccessibilityHelp(dragHelp)
     }
 
     required init?(coder: NSCoder) { nil }

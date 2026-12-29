@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import SwiftUI
 import MadoCore
 
@@ -412,6 +413,7 @@ struct PreferencesView: View {
     @State private var editedPlacement: CustomPlacement?
     @State private var deletedPlacement: CustomPlacement?
     @State private var trusted = WindowManager.isAccessibilityTrusted
+    @State private var screenRecordingGranted = false
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -520,13 +522,6 @@ struct PreferencesView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(MadoTheme.accent)
                 }
-                if page == .permissions {
-                    Text(trusted ? "許可済み" : "未許可")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(trusted ? MadoTheme.success : MadoTheme.danger)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Capsule().fill((trusted ? MadoTheme.success : MadoTheme.danger).opacity(0.14)))
-                }
             }
             switch page {
             case .general: generalPage
@@ -613,7 +608,35 @@ struct PreferencesView: View {
 
     private var permissionsPage: some View {
         VStack(alignment: .leading, spacing: 10) {
-            card {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    accessibilityPermissionCard
+                    if #available(macOS 14.0, *) {
+                        screenRecordingPermissionCard
+                    }
+                    card {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label("使い方", systemImage: "keyboard")
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .foregroundStyle(MadoTheme.textPrimary)
+                            if let cycle = model.cycleKey {
+                                tipLine("切り替え", "\(cycle.display) で選択、修飾キーを離して確定")
+                            }
+                            tipLine("一覧を開く", "メニューバーの窓アイコン、または \(model.shortcutDisplay)")
+                            tipLine("選ぶ・決定", "検索、↑↓ で選択、Return で前面へ、Esc で中止")
+                            tipLine("配置する", "右側の図形ボタン、または「キー設定」で割り当てたキー")
+                            tipLine("取り消す", "⌘Z。直前の窓は「ウィンドウ」メニューから")
+                        }
+                    }
+                }
+            }
+            privacyFooter
+        }
+    }
+
+    private var accessibilityPermissionCard: some View {
+        card {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: trusted ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
                         .font(.system(size: 22, weight: .semibold))
@@ -628,49 +651,72 @@ struct PreferencesView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-            }
-            card {
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("使い方", systemImage: "keyboard")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(MadoTheme.textPrimary)
-                    if let cycle = model.cycleKey {
-                        tipLine("切り替え", "\(cycle.display) で選択、修飾キーを離して確定")
+                HStack(spacing: 8) {
+                    Button {
+                        AccessibilityPermissionGuide.shared.openSettings()
+                        trusted = WindowManager.isAccessibilityTrusted
+                    } label: {
+                        Text(trusted ? "システム設定を開く…" : "許可する…")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(Capsule().fill(MadoTheme.accent))
+                            .foregroundStyle(.white)
                     }
-                    tipLine("一覧を開く", "メニューバーの窓アイコン、または \(model.shortcutDisplay)")
-                    tipLine("選ぶ・決定", "検索、↑↓ で選択、Return で前面へ、Esc で中止")
-                    tipLine("配置する", "右側の図形ボタン、または「キー設定」で割り当てたキー")
-                    tipLine("取り消す", "⌘Z。直前の窓は「ウィンドウ」メニューから")
+                    .buttonStyle(.plain)
+                    Button {
+                        trusted = WindowManager.isAccessibilityTrusted
+                    } label: {
+                        Text("再確認")
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .padding(.horizontal, 12).padding(.vertical, 7)
+                            .background(Capsule().fill(MadoTheme.card))
+                            .foregroundStyle(MadoTheme.textPrimary)
+                            .overlay(Capsule().stroke(MadoTheme.hairline.opacity(0.7), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            HStack(spacing: 8) {
-                Button {
-                    AccessibilityPermissionGuide.shared.openSettings()
-                    trusted = WindowManager.isAccessibilityTrusted
-                } label: {
-                    Text(trusted ? "システム設定を開く…" : "許可する…")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .padding(.horizontal, 14).padding(.vertical, 7)
-                        .background(Capsule().fill(MadoTheme.accent))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-                Button {
-                    trusted = WindowManager.isAccessibilityTrusted
-                } label: {
-                    Text("再確認")
-                        .font(.system(size: 12, weight: .medium, design: .rounded))
-                        .padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(Capsule().fill(MadoTheme.card))
-                        .foregroundStyle(MadoTheme.textPrimary)
-                        .overlay(Capsule().stroke(MadoTheme.hairline.opacity(0.7), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                Spacer()
-            }
-            Spacer(minLength: 0)
-            privacyFooter
         }
+    }
+
+    @available(macOS 14.0, *)
+    private var screenRecordingPermissionCard: some View {
+        card {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Label("画面収録（任意）", systemImage: "photo.on.rectangle")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundStyle(MadoTheme.textPrimary)
+                        Text(screenRecordingGranted ? "許可済み" : "未許可")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(screenRecordingGranted ? MadoTheme.success : MadoTheme.textSecondary)
+                    }
+                    Text("キーで窓を切り替えている間だけ、サムネイルを表示します。録画・保存・外部送信はしません。")
+                        .font(.system(size: 10.5, design: .rounded))
+                        .foregroundStyle(MadoTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    AccessibilityPermissionGuide.shared.openSettings(for: .screenRecording)
+                } label: {
+                    Text("システム設定を開く…")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityLabel("画面収録のシステム設定を開く")
+            }
+        }
+        .onAppear(perform: refreshScreenRecordingPermission)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshScreenRecordingPermission()
+        }
+    }
+
+    private func refreshScreenRecordingPermission() {
+        screenRecordingGranted = CGPreflightScreenCaptureAccess()
     }
 
     private func tipLine(_ label: String, _ text: String) -> some View {

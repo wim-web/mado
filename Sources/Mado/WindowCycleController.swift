@@ -10,12 +10,14 @@ final class WindowCycleController {
         let modifiers: NSEvent.ModifierFlags
         let showAfter: TimeInterval
         var display: DisplayInfo
+        let sources: ThumbnailMatching.Sources
         let onCommit: (ManagedWindow) -> Void
     }
 
     private var cycle = WindowCycle<ManagedWindow>()
     private var hold: Hold?
     private var loadTask: Task<Void, Never>?
+    private var thumbnailTask: Task<Void, Never>?
     private var timer: Timer?
     private var panel: WindowCyclePanel?
     private var viewSelection: WindowCycleView.Selection?
@@ -40,14 +42,15 @@ final class WindowCycleController {
         if shortcut.modifiers & Shortcut.control != 0 { modifiers.insert(.control) }
         if shortcut.modifiers & Shortcut.option != 0 { modifiers.insert(.option) }
         if shortcut.modifiers & Shortcut.cmd != 0 { modifiers.insert(.command) }
-        let hold = Hold(modifiers: modifiers, showAfter: ProcessInfo.processInfo.systemUptime + 0.15,
-                        display: provisionalDisplay, onCommit: onCommit)
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.15
+        let primaryHeight = WindowManager.primaryHeight()
+        let (frontToBack, sources) = Self.windowStack(primaryHeight: primaryHeight)
+        let hold = Hold(modifiers: modifiers, showAfter: deadline,
+                        display: provisionalDisplay, sources: sources, onCommit: onCommit)
         self.hold = hold
         cycle.begin(direction)
 
         let focusedPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let primaryHeight = WindowManager.primaryHeight()
-        let frontToBack = Self.windowStack(primaryHeight: primaryHeight)
         let visiblePIDs = Set(frontToBack.map(\.pid))
         let apps = WindowManager.applicationSnapshots(visiblePIDs: visiblePIDs)
         captureInput(on: provisionalDisplay)
@@ -113,11 +116,15 @@ final class WindowCycleController {
     private func releaseInput() {
         timer?.invalidate()
         timer = nil
-        viewSelection = nil
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
         let previousPanel = panel
         panel = nil
-        previousPanel?.onResignKey = nil
-        previousPanel?.orderOut(nil)
+        previousPanel?.onDismiss = nil
+        if previousPanel?.isVisible == true { previousPanel?.orderOut(nil) }
+        previousPanel?.contentView = nil
+        viewSelection?.images.removeAll()
+        viewSelection = nil
     }
 
     private func checkModifiers(_ modifiers: NSEvent.ModifierFlags) {
@@ -136,7 +143,7 @@ final class WindowCycleController {
         if !selection.isPresented, ProcessInfo.processInfo.systemUptime >= hold.showAfter,
            !hold.modifiers.isEmpty, NSEvent.modifierFlags.contains(hold.modifiers) {
             cycle.present()
-            show(selection, in: panel, on: hold.display)
+            show(selection, in: panel, hold: hold)
         }
         if viewSelection?.index != selection.index {
             viewSelection?.index = selection.index
@@ -160,7 +167,7 @@ final class WindowCycleController {
         panel.onStep = { [weak self] direction in self?.advance(direction) }
         panel.onEscape = { [weak self] in self?.cancel() }
         panel.onModifierChange = { [weak self] flags in self?.checkModifiers(flags) }
-        panel.onResignKey = { [weak self] in self?.cancel() }
+        panel.onDismiss = { [weak self] in self?.cancel() }
 
         self.panel = panel
         let timer = Timer(timeInterval: 0.016, repeats: true) { [weak self] _ in
@@ -171,33 +178,53 @@ final class WindowCycleController {
         panel.makeKeyAndOrderFront(nil)
     }
 
-    private func show(_ selection: WindowCycle<ManagedWindow>.Selection, in panel: WindowCyclePanel,
-                      on display: DisplayInfo) {
+    private func show(_ selection: WindowCycle<ManagedWindow>.Selection, in panel: WindowCyclePanel, hold: Hold) {
+        let display = hold.display
+        let showsThumbnails = CycleThumbnails.isAvailable
         let viewSelection = WindowCycleView.Selection(index: selection.index)
-        let width = max(0, min(display.visibleFrame.width - 32,
-                               CGFloat(min(selection.targets.count, 8)) * 116 + 24))
-        let size = NSSize(width: width, height: 138)
+        let layout = WindowCycleView.Layout(windowCount: selection.targets.count,
+                                            availableSize: display.visibleFrame.size,
+                                            showsThumbnails: showsThumbnails)
+        let size = layout.panelSize
         let frame = NSRect(x: display.visibleFrame.midX - size.width / 2,
                            y: display.visibleFrame.midY - size.height / 2,
                            width: size.width, height: size.height)
         panel.setFrame(frame, display: true)
         panel.contentView = NSHostingView(rootView: WindowCycleView(windows: selection.targets,
-                                                                   selection: viewSelection))
+                                                                   selection: viewSelection,
+                                                                   layout: layout))
         panel.hasShadow = true
         self.viewSelection = viewSelection
+
+        guard showsThumbnails else { return }
+        let holdID = hold.id
+        let sources = hold.sources
+        thumbnailTask = Task { [weak self] in
+            guard !Task.isCancelled, self?.hold?.id == holdID, self?.panel?.isVisible == true,
+                  let preferredIndex = self?.viewSelection?.index else { return }
+            await CycleThumbnails.load(windows: selection.targets, preferredIndex: preferredIndex, sources: sources) { [weak self] index, image in
+                guard !Task.isCancelled, let self, self.hold?.id == holdID, self.panel?.isVisible == true else { return }
+                self.viewSelection?.images[index] = image
+            }
+        }
     }
 
-    private static func windowStack(primaryHeight: CGFloat) -> [SwitcherWindowBounds] {
-        guard let windowInfo = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] else { return [] }
-        return windowInfo.compactMap { info in
+    private static func windowStack(primaryHeight: CGFloat) -> ([SwitcherWindowBounds], ThumbnailMatching.Sources) {
+        var sources = ThumbnailMatching.Sources()
+        let windowInfo = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        let stack = windowInfo.compactMap { info -> SwitcherWindowBounds? in
             guard (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
                   let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                   let bounds = info[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            if let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value {
+                sources.insert(id: id, pid: pid, frame: rect)
+            }
             let frame = CoordinateConverter.axToAppKit(rect, primaryHeight: primaryHeight)
             return SwitcherWindowBounds(pid: pid, frame: frame)
         }
+        return (stack, sources)
     }
 }
 
@@ -205,14 +232,21 @@ private final class WindowCyclePanel: NSPanel {
     var onStep: ((WindowCycle<ManagedWindow>.Direction) -> Void)?
     var onEscape: (() -> Void)?
     var onModifierChange: ((NSEvent.ModifierFlags) -> Void)?
-    var onResignKey: (() -> Void)?
+    var onDismiss: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     override func resignKey() {
         super.resignKey()
-        onResignKey?()
+        onDismiss?()
+    }
+
+    override func orderOut(_ sender: Any?) {
+        let onDismiss = onDismiss
+        self.onDismiss = nil
+        super.orderOut(sender)
+        onDismiss?()
     }
 
     override func sendEvent(_ event: NSEvent) {
@@ -237,67 +271,205 @@ private final class WindowCyclePanel: NSPanel {
     }
 }
 
-private struct WindowCycleView: View {
+struct WindowCycleView: View {
+    @MainActor
     final class Selection: ObservableObject {
         @Published var index: Int
+        @Published var images: [Int: NSImage]
 
-        init(index: Int) {
+        init(index: Int, images: [Int: NSImage] = [:]) {
             self.index = index
+            self.images = images
+        }
+    }
+
+    struct Layout {
+        enum Content {
+            case thumbnails(columns: Int, previewSize: CGSize)
+            case icons
+        }
+
+        static let padding: CGFloat = 12
+        static let spacing: CGFloat = 8
+        static let tilePadding: CGFloat = 8
+        static let titleHeight: CGFloat = 28
+
+        let content: Content
+        let panelSize: CGSize
+        let viewportHeight: CGFloat
+        let footerHeight: CGFloat
+        let showsPermissionHint: Bool
+
+        init(windowCount: Int, availableSize: CGSize, showsThumbnails: Bool) {
+            let maxWidth = max(1, availableSize.width - 32)
+            let maxHeight = max(1, availableSize.height - 32)
+            let padding = Self.padding * 2
+            let spacing = Self.spacing
+            if #available(macOS 14.0, *) {
+                showsPermissionHint = !showsThumbnails
+            } else {
+                showsPermissionHint = false
+            }
+            footerHeight = showsPermissionHint ? 29 : 14
+            let chromeHeight = padding + spacing + footerHeight
+            let heightBudget = max(1, maxHeight - chromeHeight)
+
+            let width: CGFloat
+            if showsThumbnails {
+                let tilePadding = Self.tilePadding * 2
+                let tileChromeHeight = tilePadding + spacing + Self.titleHeight
+                let tileWidth = max(1, min(220 + tilePadding, maxWidth - padding))
+                let columnsThatFit = Int((max(0, maxWidth - padding) + spacing) / (tileWidth + spacing))
+                let columns = max(1, min(windowCount, columnsThatFit, 5))
+                let rowCount = max(1, (windowCount + columns - 1) / columns)
+                let previewWidth = max(1, tileWidth - tilePadding)
+                let previewHeight = max(1, min(floor(previewWidth * 140 / 220), heightBudget - tileChromeHeight))
+                let tileHeight = previewHeight + tileChromeHeight
+                let rowsThatFit = Int((heightBudget + spacing) / (tileHeight + spacing))
+                let rows = max(1, min(rowCount, rowsThatFit, 3))
+                let previewSize = CGSize(width: previewWidth, height: previewHeight)
+                content = .thumbnails(columns: columns, previewSize: previewSize)
+                width = CGFloat(columns) * (tileWidth + spacing) - spacing + padding
+                viewportHeight = min(heightBudget, CGFloat(rows) * (tileHeight + spacing) - spacing)
+            } else {
+                content = .icons
+                width = max(showsPermissionHint ? 256 : 0, CGFloat(min(windowCount, 8)) * 116 + padding)
+                viewportHeight = min(heightBudget, 86)
+            }
+            panelSize = CGSize(width: min(maxWidth, width), height: min(maxHeight, viewportHeight + chromeHeight))
         }
     }
 
     let windows: [ManagedWindow]
     @ObservedObject var selection: Selection
+    let layout: Layout
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: Layout.spacing) {
             ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(windows.indices, id: \.self) { index in
-                            tile(windows[index], selected: index == selection.index)
-                                .id(index)
+                Group {
+                    switch layout.content {
+                    case let .thumbnails(columns, previewSize):
+                        let tileWidth = previewSize.width + Layout.tilePadding * 2
+                        let grid = Array(repeating: GridItem(.fixed(tileWidth), spacing: Layout.spacing),
+                                         count: columns)
+                        ScrollView(.vertical, showsIndicators: false) {
+                            LazyVGrid(columns: grid, alignment: .leading, spacing: Layout.spacing) {
+                                ForEach(windows.indices, id: \.self) { index in
+                                    thumbnailTile(windows[index], image: selection.images[index],
+                                                  size: previewSize, selected: index == selection.index)
+                                        .id(index)
+                                }
+                            }
+                        }
+                    case .icons:
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: Layout.spacing) {
+                                ForEach(windows.indices, id: \.self) { index in
+                                    iconTile(windows[index], selected: index == selection.index)
+                                        .id(index)
+                                }
+                            }
+                            .frame(minWidth: max(0, layout.panelSize.width - Layout.padding * 2))
                         }
                     }
                 }
                 .onAppear { proxy.scrollTo(selection.index, anchor: .center) }
                 .onChange(of: selection.index) { proxy.scrollTo($0, anchor: .center) }
             }
-            Text("← → 選択　 Esc キャンセル")
-                .font(.system(size: 11))
-                .foregroundStyle(MadoTheme.textSecondary)
+            .frame(height: layout.viewportHeight)
+            VStack(spacing: 2) {
+                Text("← → 選択　 Esc キャンセル")
+                    .font(.system(size: 11))
+                if layout.showsPermissionHint {
+                    Text("サムネイルの許可は「設定 → 権限と使い方」")
+                        .font(.system(size: 10))
+                }
+            }
+            .lineLimit(1)
+            .foregroundStyle(MadoTheme.textSecondary)
+            .frame(height: layout.footerHeight)
         }
-        .padding(12)
+        .padding(Layout.padding)
+        .frame(width: layout.panelSize.width, height: layout.panelSize.height)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
         .background(MadoTheme.panel, in: RoundedRectangle(cornerRadius: 20))
         .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(MadoTheme.hairline, lineWidth: 1))
         .accessibilityLabel("ウィンドウ切り替え")
     }
 
-    private func tile(_ window: ManagedWindow, selected: Bool) -> some View {
-        VStack(spacing: 5) {
+    private func thumbnailTile(_ window: ManagedWindow, image: NSImage?, size: CGSize, selected: Bool) -> some View {
+        card(selected: selected) {
+            VStack(spacing: Layout.spacing) {
+                ZStack {
+                    MadoTheme.panelSolid
+                    if let image {
+                        Image(nsImage: image).resizable().scaledToFit()
+                    } else {
+                        appIcon(window, size: 52)
+                    }
+                }
+                .frame(width: size.width, height: size.height)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .accessibilityHidden(true)
+
+                HStack(spacing: 7) {
+                    appIcon(window, size: Layout.titleHeight)
+                    VStack(alignment: .leading, spacing: 2) {
+                        labels(window, titleSize: 12)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(width: size.width, height: Layout.titleHeight)
+            }
+            .padding(Layout.tilePadding)
+        }
+    }
+
+    private func iconTile(_ window: ManagedWindow, selected: Bool) -> some View {
+        card(selected: selected) {
+            VStack(spacing: 5) {
+                appIcon(window, size: 42)
+                labels(window, titleSize: 11)
+            }
+            .padding(.horizontal, 7)
+            .frame(width: 108, height: 86)
+        }
+    }
+
+    @ViewBuilder
+    private func appIcon(_ window: ManagedWindow, size: CGFloat) -> some View {
+        Group {
             if let icon = window.icon {
-                Image(nsImage: icon).resizable().scaledToFit().frame(width: 42, height: 42)
+                Image(nsImage: icon).resizable().scaledToFit()
             } else {
                 Image(systemName: "macwindow")
-                    .font(.system(size: 25))
-                    .frame(width: 42, height: 42)
+                    .font(.system(size: size * 0.6))
                     .foregroundStyle(MadoTheme.accent)
             }
-            Text(window.displayTitle)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(MadoTheme.textPrimary)
-                .lineLimit(1)
-            Text(window.appName)
-                .font(.system(size: 10))
-                .foregroundStyle(MadoTheme.textSecondary)
-                .lineLimit(1)
         }
-        .padding(.horizontal, 7)
-        .frame(width: 108, height: 86)
-        .background(selected ? MadoTheme.accentSoft : MadoTheme.card, in: RoundedRectangle(cornerRadius: 11))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(selected ? MadoTheme.accent : MadoTheme.hairline))
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func labels(_ window: ManagedWindow, titleSize: CGFloat) -> some View {
+        Text(window.displayTitle)
+            .font(.system(size: titleSize, weight: .semibold))
+            .foregroundStyle(MadoTheme.textPrimary)
+            .lineLimit(1)
+        Text(window.appName)
+            .font(.system(size: 10))
+            .foregroundStyle(MadoTheme.textSecondary)
+            .lineLimit(1)
+    }
+
+    private func card<Content: View>(selected: Bool, @ViewBuilder content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11)
+        return content()
+            .background(selected ? MadoTheme.accentSoft : MadoTheme.card, in: shape)
+            .overlay(shape.strokeBorder(selected ? MadoTheme.accent : MadoTheme.hairline, lineWidth: selected ? 2 : 1))
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
