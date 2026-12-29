@@ -53,11 +53,57 @@ final class WindowCycleTests: XCTestCase {
         XCTAssertEqual(cycle.release(), "back")
     }
 
-    func testNoCycleWhenTheFocusedWindowIsTheOnlyTarget() {
+    func testHeldFocusedSingletonStaysSelectedAndPresentsWithoutCommitting() {
         var cycle = WindowCycle<String>()
         cycle.begin(.forward)
         XCTAssertNil(cycle.load(targets: ["current"], focusedIndex: 0))
+        XCTAssertTrue(cycle.isHolding)
+        XCTAssertEqual(cycle.selection?.target, "current")
+        cycle.present()
+        cycle.step(.backward)
+        XCTAssertEqual(cycle.selection?.target, "current")
+        XCTAssertEqual(cycle.selection?.isPresented, true)
+        XCTAssertNil(cycle.release())
+        XCTAssertFalse(cycle.isActive)
+    }
+
+    func testEscapeDismissesPresentedFocusedSingleton() {
+        var cycle = WindowCycle<String>()
+        cycle.begin(.forward)
+        XCTAssertNil(cycle.load(targets: ["current"], focusedIndex: 0))
+        cycle.present()
+        XCTAssertEqual(cycle.selection?.isPresented, true)
+        cycle.cancel()
         XCTAssertNil(cycle.selection)
+        XCTAssertFalse(cycle.isActive)
+        XCTAssertNil(cycle.release())
+    }
+
+    func testFocusedSingletonDoesNotCommitWhenReleasedBeforeLoading() {
+        var cycle = WindowCycle<String>()
+        cycle.begin(.forward)
+        XCTAssertNil(cycle.release())
+        XCTAssertNil(cycle.load(targets: ["current"], focusedIndex: 0))
+        XCTAssertFalse(cycle.isActive)
+    }
+
+    func testUnfocusedSingletonCommitsInEitherReleaseOrder() {
+        var cycle = WindowCycle<String>()
+        cycle.begin(.forward)
+        XCTAssertNil(cycle.load(targets: ["other"], focusedIndex: nil))
+        XCTAssertEqual(cycle.release(), "other")
+
+        cycle.begin(.forward)
+        XCTAssertNil(cycle.release())
+        XCTAssertEqual(cycle.load(targets: ["other"], focusedIndex: nil), "other")
+        XCTAssertFalse(cycle.isActive)
+    }
+
+    func testEmptySnapshotCancelsWhileHolding() {
+        var cycle = WindowCycle<String>()
+        cycle.begin(.forward)
+        XCTAssertNil(cycle.load(targets: [], focusedIndex: nil))
+        XCTAssertFalse(cycle.isActive)
         XCTAssertNil(cycle.release())
     }
 
