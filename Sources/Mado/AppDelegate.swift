@@ -88,15 +88,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             hotKeyError = e2 ?? "保存されていたショートカットが使用できないため、既定の \(fallback.display) に戻しました。"
         }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        let seen = defaults.bool(forKey: "hasSeenOnboarding")
-        if !seen {
-            defaults.set(true, forKey: "hasSeenOnboarding")
-            DispatchQueue.main.async { [weak self] in self?.showOnboarding() }
-        }
         updateSubscription = updater.$hasUpdate.removeDuplicates().sink { [weak self] available in
             self?.updateStatusButton(hasUpdate: available)
         }
         updater.start()
+        DispatchQueue.main.async { [weak self] in self?.showMainWindow() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return false
+    }
+
+    private func showMainWindow() {
+        guard !focusDimmer.isActive else { return }
+        if let window = NSApp.modalWindow ?? panel ?? onboardingWindow ?? prefsWindow {
+            NSApp.activate(ignoringOtherApps: true)
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else if !defaults.bool(forKey: "hasSeenOnboarding") || !WindowManager.isAccessibilityTrusted {
+            defaults.set(true, forKey: "hasSeenOnboarding")
+            showOnboarding()
+        } else {
+            openSwitcher()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
