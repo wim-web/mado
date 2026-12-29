@@ -64,6 +64,9 @@ public enum Placement: Equatable, Identifiable, Sendable {
         case .right40: key = (19, "2")
         case .left40: key = (20, "3")
         case .right60: key = (21, "4")
+        case .topLeft, .topRight, .bottomLeft, .bottomRight,
+             .firstThird, .centerThird, .lastThird, .firstTwoThirds, .lastTwoThirds, .larger, .smaller:
+            return nil
         }
         let modifiers = Shortcut.control | Shortcut.option
         return Shortcut(keyCode: key.code, modifiers: modifiers,
@@ -73,20 +76,22 @@ public enum Placement: Equatable, Identifiable, Sendable {
     public var glyphRect: CGRect {
         switch self {
         case .builtIn(let kind):
+            let area = CGRect(x: 0, y: 0, width: 300, height: 150)
             let sample = LayoutCalculator.frame(
-                for: kind, visibleFrame: CGRect(x: 0, y: 0, width: 100, height: 100),
-                currentFrame: CGRect(x: 22, y: 22, width: 56, height: 56), minimumSize: .zero
+                for: kind, visibleFrame: area,
+                currentFrame: CGRect(x: 66, y: 33, width: 168, height: 84), minimumSize: .zero
             )
-            return sample.applying(CGAffineTransform(scaleX: 0.01, y: 0.01))
+            return CGRect(x: sample.minX / area.width, y: sample.minY / area.height,
+                          width: sample.width / area.width, height: sample.height / area.height)
         case .custom(let placement):
             return placement.normalizedRect ?? .zero
         }
     }
 
-    public func frame(visibleFrame: CGRect, currentFrame: CGRect) -> CGRect {
+    public func frame(visibleFrame: CGRect, currentFrame: CGRect, repeated: Bool = false) -> CGRect {
         switch self {
         case .builtIn(let kind):
-            return LayoutCalculator.frame(for: kind, visibleFrame: visibleFrame, currentFrame: currentFrame)
+            return LayoutCalculator.frame(for: kind, visibleFrame: visibleFrame, currentFrame: currentFrame, repeated: repeated)
         case .custom(let placement):
             guard let rect = placement.normalizedRect else { return currentFrame }
             return CGRect(x: visibleFrame.minX + rect.minX * visibleFrame.width,
@@ -131,6 +136,10 @@ public struct PlacementSettings: Codable, Equatable, Sendable {
 
     public var placements: [Placement] {
         LayoutKind.allCases.map(Placement.builtIn) + custom.map(Placement.custom)
+    }
+
+    func hasOverride(for placement: Placement) -> Bool {
+        overrides[placement.id] != nil
     }
 
     public func shortcut(for placement: Placement) -> Shortcut? {

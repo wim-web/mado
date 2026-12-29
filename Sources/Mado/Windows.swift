@@ -234,7 +234,7 @@ struct CuteMascot: View {
 }
 
 enum PrefsShortcutTarget: Equatable {
-    case launcher
+    case launcher, cycle
     case placement(Placement)
 }
 
@@ -249,11 +249,15 @@ final class PrefsModel: ObservableObject {
     @Published var placements = PlacementSettings()
     @Published var unavailable: Set<String> = []
     @Published var launcherUnavailable = false
+    @Published var cycleKey: Shortcut?
+    @Published var cycleUnavailable = false
+    @Published var delegated: [HotKeyAction: String] = [:]
+    @Published var reference = ReferenceShortcuts.local()
     @Published private(set) var recording: PrefsShortcutTarget?
     @Published private(set) var feedback: Feedback?
 
     var shortcutDisplay: String { shortcut.display }
-    var onApply: ((Shortcut, PlacementSettings) -> String?)?
+    var onApply: ((ControlProfile) -> String?)?
     var onRecordingChange: ((Bool) -> Void)?
     var onAutoRestoreChange: ((Bool) -> Void)?
     private var monitor: Any?
@@ -317,9 +321,11 @@ final class PrefsModel: ObservableObject {
         switch target {
         case .launcher:
             report(apply(placements, launcher: .defaultShortcut), success: "初期設定に戻しました。")
+        case .cycle:
+            report(apply(placements, cycle: reference.cycle), success: "切り替えキーを初期設定に戻しました。")
         case .placement(let placement):
             var settings = placements
-            settings.resetShortcut(for: placement)
+            settings.setShortcut(reference.initialShortcut(for: placement), for: placement)
             report(apply(settings), success: "初期設定に戻しました。")
         }
     }
@@ -352,6 +358,8 @@ final class PrefsModel: ObservableObject {
         switch target {
         case .launcher:
             error = apply(placements, launcher: candidate)
+        case .cycle:
+            error = apply(placements, cycle: candidate)
         case .placement(let placement):
             var settings = placements
             settings.setShortcut(candidate, for: placement)
@@ -361,12 +369,11 @@ final class PrefsModel: ObservableObject {
         report(error, success: "\(candidate.display) に設定しました。")
     }
 
-    private func apply(_ settings: PlacementSettings, launcher: Shortcut? = nil) -> String? {
-        let candidate = launcher ?? shortcut
-        if let error = settings.validationError(launcher: candidate) ?? onApply?(candidate, settings) {
-            return error
-        }
-        shortcut = candidate
+    private func apply(_ settings: PlacementSettings, launcher: Shortcut? = nil, cycle: Shortcut? = nil) -> String? {
+        let profile = ControlProfile(launcher: launcher ?? shortcut, cycle: cycle ?? cycleKey, placements: settings)
+        if let error = profile.error ?? onApply?(profile) { return error }
+        shortcut = profile.launcher
+        cycleKey = profile.cycle
         placements = settings
         return nil
     }
@@ -627,6 +634,9 @@ struct PreferencesView: View {
                     Label("使い方", systemImage: "keyboard")
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundStyle(MadoTheme.textPrimary)
+                    if let cycle = model.cycleKey {
+                        tipLine("切り替え", "\(cycle.display) で選択、修飾キーを離して確定")
+                    }
                     tipLine("一覧を開く", "メニューバーの窓アイコン、または \(model.shortcutDisplay)")
                     tipLine("選ぶ・決定", "検索、↑↓ で選択、Return で前面へ、Esc で中止")
                     tipLine("配置する", "右側の図形ボタン、または「キー設定」で割り当てたキー")
@@ -680,7 +690,8 @@ struct PreferencesView: View {
 
     private var keysPage: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("一覧を開くキーと、前面のウィンドウを配置するキーを設定できます。")
+            Text("切り替えキーを押すたびに次の窓へ進み、修飾キーを離すと確定します。Shift で逆順、Esc で中止できます。")
+                .fixedSize(horizontal: false, vertical: true)
                 .font(.system(size: 12))
                 .foregroundStyle(MadoTheme.textSecondary)
             if model.recording != nil {
@@ -692,8 +703,13 @@ struct PreferencesView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     card {
-                        shortcutRow("ウィンドウ一覧を開く", shortcut: model.shortcut, target: .launcher,
-                                    defaultShortcut: .defaultShortcut, unavailable: model.launcherUnavailable)
+                        VStack(spacing: 6) {
+                            shortcutRow("窓を切り替える", shortcut: model.cycleKey, target: .cycle,
+                                        defaultShortcut: model.reference.cycle, unavailable: model.cycleUnavailable)
+                            Divider()
+                            shortcutRow("配置・検索の一覧を開く", shortcut: model.shortcut, target: .launcher,
+                                        defaultShortcut: .defaultShortcut, unavailable: model.launcherUnavailable)
+                        }
                     }
                     card {
                         VStack(alignment: .leading, spacing: 5) {
@@ -703,7 +719,7 @@ struct PreferencesView: View {
                             ForEach(model.placements.placements) { placement in
                                 Divider()
                                 shortcutRow(placement.title, shortcut: model.placements.shortcut(for: placement),
-                                            target: .placement(placement), defaultShortcut: placement.defaultShortcut,
+                                            target: .placement(placement), defaultShortcut: model.reference.initialShortcut(for: placement),
                                             unavailable: model.unavailable.contains(placement.id))
                             }
                         }
@@ -716,6 +732,12 @@ struct PreferencesView: View {
     private func shortcutRow(_ title: String, shortcut: Shortcut?, target: PrefsShortcutTarget,
                              defaultShortcut: Shortcut?, unavailable: Bool = false) -> some View {
         let isRecording = model.recording == target
+        let action: HotKeyAction
+        switch target {
+        case .cycle: action = .cycle(reverse: false)
+        case .launcher: action = .launcher
+        case .placement(let placement): action = .placement(placement.id)
+        }
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -723,7 +745,12 @@ struct PreferencesView: View {
                     .foregroundStyle(MadoTheme.textPrimary)
                     .lineLimit(1)
                     .help(title)
-                if unavailable {
+                if let owner = model.delegated[action] {
+                    Text("\(owner) が使用中。終了すると Mado に切り替わります。")
+                        .font(.system(size: 10))
+                        .foregroundStyle(MadoTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if unavailable {
                     Label("キーを登録できません", systemImage: "exclamationmark.triangle")
                         .font(.system(size: 10))
                         .foregroundStyle(MadoTheme.danger)

@@ -4,6 +4,7 @@ import MadoCore
 
 enum HotKeyAction: Hashable {
     case launcher
+    case cycle(reverse: Bool)
     case placement(String)
 }
 

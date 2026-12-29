@@ -10,6 +10,7 @@ struct ManagedWindow: Identifiable {
     let title: String
     let frame: CGRect // AppKit global (bottom-left origin)
     let ax: AXUIElement
+    var accessibilityOrder: Int = 0
     let icon: NSImage?
     let isMinimized: Bool
     let isFullScreen: Bool
@@ -43,6 +44,20 @@ enum WindowError: LocalizedError {
 }
 
 enum WindowManager {
+    struct ApplicationSnapshot {
+        let pid: pid_t
+        let name: String
+        let bundleID: String
+        let icon: NSImage?
+
+        fileprivate init(_ app: NSRunningApplication) {
+            pid = app.processIdentifier
+            bundleID = app.bundleIdentifier ?? ""
+            name = app.localizedName ?? bundleID
+            icon = app.icon
+        }
+    }
+
     static var isAccessibilityTrusted: Bool { AXIsProcessTrusted() }
 
     static func primaryHeight() -> CGFloat {
@@ -90,10 +105,10 @@ enum WindowManager {
 
     static func focusFrame(of window: ManagedWindow) -> CGRect? {
         guard !axBool(window.ax, kAXMinimizedAttribute), !axBool(window.ax, "AXFullScreen") else { return nil }
-        return axFrame(window.ax)
+        return axFrame(window.ax, primaryHeight: primaryHeight())
     }
 
-    private static func axFrame(_ el: AXUIElement) -> CGRect? {
+    private static func axFrame(_ el: AXUIElement, primaryHeight: CGFloat) -> CGRect? {
         guard let pVal = axValue(el, kAXPositionAttribute), CFGetTypeID(pVal) == AXValueGetTypeID(),
               let sVal = axValue(el, kAXSizeAttribute), CFGetTypeID(sVal) == AXValueGetTypeID() else { return nil }
         var p = CGPoint.zero
@@ -101,7 +116,7 @@ enum WindowManager {
         AXValueGetValue(pVal as! AXValue, .cgPoint, &p)
         AXValueGetValue(sVal as! AXValue, .cgSize, &s)
         guard s.width > 1, s.height > 1 else { return nil }
-        return CoordinateConverter.axToAppKit(CGRect(origin: p, size: s), primaryHeight: primaryHeight())
+        return CoordinateConverter.axToAppKit(CGRect(origin: p, size: s), primaryHeight: primaryHeight)
     }
 
     private static func isSettable(_ el: AXUIElement, _ attr: String) -> Bool {
@@ -116,11 +131,13 @@ enum WindowManager {
         return true
     }
 
-    private static func windows(of app: NSRunningApplication, axApp: AXUIElement, matching target: AXUIElement? = nil) -> [ManagedWindow] {
+    private static func windows(of app: ApplicationSnapshot, axApp: AXUIElement, primaryHeight: CGFloat,
+                                matching target: AXUIElement? = nil) -> [ManagedWindow] {
         guard let rawWindows = axValue(axApp, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
         var result: [ManagedWindow] = []
         var titleCounts: [String: Int] = [:]
-        for axWin in rawWindows {
+        for (order, axWin) in rawWindows.enumerated() {
+            if Task.isCancelled { break }
             let role = axString(axWin, kAXRoleAttribute)
             guard role == kAXWindowRole || role.isEmpty else { continue }
             let subrole = axString(axWin, kAXSubroleAttribute)
@@ -129,17 +146,16 @@ enum WindowManager {
             let ordinal = titleCounts[title, default: 0]
             titleCounts[title] = ordinal + 1
             if let target, !CFEqual(axWin, target) { continue }
-            guard let frame = axFrame(axWin), frame.width >= 60, frame.height >= 40 else { continue }
-            let pid = app.processIdentifier
-            let bundleID = app.bundleIdentifier ?? ""
+            guard let frame = axFrame(axWin, primaryHeight: primaryHeight), frame.width >= 60, frame.height >= 40 else { continue }
             result.append(ManagedWindow(
-                identity: WindowIdentity(pid: pid, title: title, ordinal: ordinal),
-                pid: pid,
-                appName: app.localizedName ?? bundleID,
-                bundleID: bundleID,
+                identity: WindowIdentity(pid: app.pid, title: title, ordinal: ordinal),
+                pid: app.pid,
+                appName: app.name,
+                bundleID: app.bundleID,
                 title: title,
                 frame: frame,
                 ax: axWin,
+                accessibilityOrder: order,
                 icon: app.icon,
                 isMinimized: axBool(axWin, kAXMinimizedAttribute),
                 isFullScreen: axBool(axWin, "AXFullScreen"),
@@ -160,20 +176,47 @@ enum WindowManager {
         guard AXUIElementGetPid(axApp, &pid) == .success,
               let app = NSRunningApplication(processIdentifier: pid), isExternal(app) else { return nil }
         AXUIElementSetMessagingTimeout(axApp, 0.3)
-        guard let focused = axValue(axApp, kAXFocusedWindowAttribute),
-              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
-        return windows(of: app, axApp: axApp, matching: (focused as! AXUIElement)).first
+        guard let focused = focusedElement(of: axApp) else { return nil }
+        return windows(of: ApplicationSnapshot(app), axApp: axApp, primaryHeight: primaryHeight(),
+                       matching: focused).first
+    }
+
+    private static func focusedElement(of app: AXUIElement) -> AXUIElement? {
+        guard let window = axValue(app, kAXFocusedWindowAttribute),
+              CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        return (window as! AXUIElement)
+    }
+
+    static func applicationSnapshots(visiblePIDs: Set<pid_t>? = nil) -> [ApplicationSnapshot] {
+        NSWorkspace.shared.runningApplications.compactMap { app in
+            guard app.activationPolicy == .regular, isExternal(app) else { return nil }
+            if let visiblePIDs, app.isHidden || !visiblePIDs.contains(app.processIdentifier) { return nil }
+            return ApplicationSnapshot(app)
+        }
+    }
+
+    static func accessibilitySnapshot(apps: [ApplicationSnapshot], focusedPID: pid_t?, primaryHeight: CGFloat)
+        -> (windows: [ManagedWindow], focused: ManagedWindow?) {
+        var windows: [ManagedWindow] = []
+        var focused: ManagedWindow?
+        for app in apps {
+            if Task.isCancelled { break }
+            let axApp = AXUIElementCreateApplication(app.pid)
+            AXUIElementSetMessagingTimeout(axApp, 0.3)
+            let focusedElement = app.pid == focusedPID ? Self.focusedElement(of: axApp) : nil
+            let appWindows = Self.windows(of: app, axApp: axApp, primaryHeight: primaryHeight)
+            if let focusedElement {
+                focused = appWindows.first { CFEqual($0.ax, focusedElement) }
+            }
+            windows.append(contentsOf: appWindows)
+        }
+        return (windows, focused)
     }
 
     /// 現在の通常ウィンドウを列挙する。Mado 自身・デスクトップ・Dock 等は除外。
     static func enumerateWindows() -> [ManagedWindow] {
         guard isAccessibilityTrusted else { return [] }
-        var result: [ManagedWindow] = []
-        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && isExternal(app) {
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
-            AXUIElementSetMessagingTimeout(axApp, 0.3)
-            result.append(contentsOf: windows(of: app, axApp: axApp))
-        }
+        let result = accessibilitySnapshot(apps: applicationSnapshots(), focusedPID: nil, primaryHeight: primaryHeight()).windows
         return result.sorted {
             if $0.appName != $1.appName { return $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending }
             if $0.title != $1.title { return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
@@ -230,7 +273,7 @@ enum WindowManager {
             throw WindowError.axFailure("配置計算に失敗しました")
         }
         do {
-            try FrameAdjustment.apply(target: target, read: { axFrame(window.ax) }) { step in
+            try FrameAdjustment.apply(target: target, read: { axFrame(window.ax, primaryHeight: primaryHeight()) }) { step in
                 let attribute = step == .position ? kAXPositionAttribute : kAXSizeAttribute
                 let value = step == .position ? pVal : sVal
                 return AXUIElementSetAttributeValue(window.ax, attribute as CFString, value) == .success
