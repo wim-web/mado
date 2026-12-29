@@ -396,7 +396,7 @@ struct PreferencesView: View {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: 10))
                     .foregroundStyle(MadoTheme.accent)
-                Text("オフラインで動作")
+                Text("通信は更新機能のみ")
                     .font(.system(size: 10, weight: .medium, design: .rounded))
                     .foregroundStyle(MadoTheme.textTertiary)
             }
@@ -700,7 +700,7 @@ struct PreferencesView: View {
             Image(systemName: "checkmark.shield.fill")
                 .font(.system(size: 10.5))
                 .foregroundStyle(MadoTheme.accent)
-            Text("Mado はオフラインで動作し、ウィンドウのタイトルや画像を外部へ送信しません。")
+            Text("アップデートの確認と取得にのみ GitHub に接続します。ウィンドウのタイトルと画像は端末内で処理します。")
                 .font(.system(size: 10, design: .rounded))
                 .foregroundStyle(MadoTheme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)

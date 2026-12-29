@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import MadoCore
 
@@ -47,8 +48,11 @@ final class LayoutStore {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate, NSMenuItemValidation {
     private var statusItem: NSStatusItem!
+    private let updater = AppUpdater()
+    private var updateSubscription: AnyCancellable?
     private var panel: SwitcherPanel?
     private var model: SwitcherModel?
     private var keyMonitor: Any?
@@ -89,6 +93,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             defaults.set(true, forKey: "hasSeenOnboarding")
             DispatchQueue.main.async { [weak self] in self?.showOnboarding() }
         }
+        updateSubscription = updater.$hasUpdate.removeDuplicates().sink { [weak self] available in
+            self?.updateStatusButton(hasUpdate: available)
+        }
+        updater.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        updateSubscription?.cancel()
+        updater.shutdown()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -118,8 +131,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             image?.isTemplate = true
             statusItem.button?.image = image
         }
-        statusItem.button?.toolTip = "Mado — ウィンドウの選択と配置（\(shortcut.display)）"
+        updateStatusButton(hasUpdate: updater.hasUpdate)
         statusItem.menu = buildStatusMenu()
+    }
+
+    private func updateStatusButton(hasUpdate: Bool) {
+        guard let button = statusItem.button else { return }
+        let availability = hasUpdate ? " — アップデートあり" : ""
+        statusItem.length = hasUpdate ? NSStatusItem.variableLength : NSStatusItem.squareLength
+        button.imagePosition = hasUpdate ? .imageLeading : .imageOnly
+        button.title = hasUpdate ? " •" : ""
+        button.toolTip = "Mado — ウィンドウの選択と配置（\(shortcut.display)）\(availability)"
+        button.setAccessibilityLabel("Mado\(availability)")
     }
 
     private func setupMenus() {
@@ -127,7 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // アプリケーションメニュー
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Mado")
+        appMenu.delegate = self
         appMenu.addItem(menuItem("Mado について", #selector(showAbout)))
+        appMenu.addItem(menuItem(updater.status, #selector(checkForUpdates)))
         appMenu.addItem(.separator())
         appMenu.addItem(menuItem("権限と使い方…", #selector(showOnboarding)))
         appMenu.addItem(menuItem("設定…", #selector(showPreferences), key: ","))
@@ -149,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func buildStatusMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.delegate = self
         menu.addItem(menuItem("ウィンドウを選ぶ…  (\(shortcut.display))", #selector(openSwitcherAction)))
         menu.addItem(.separator())
         let windowItem = NSMenuItem(title: "ウィンドウ", action: nil, keyEquivalent: "")
@@ -160,6 +186,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(.separator())
         menu.addItem(menuItem("権限と使い方…", #selector(showOnboarding)))
         menu.addItem(menuItem("設定…", #selector(showPreferences), key: ","))
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Mado \(updater.version)", action: nil, keyEquivalent: ""))
+        menu.addItem(menuItem(updater.status, #selector(checkForUpdates)))
         menu.addItem(.separator())
         menu.addItem(menuItem("Mado を終了", #selector(quit), key: "q"))
         return menu
@@ -214,7 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        guard menu.identifier == NSUserInterfaceItemIdentifier("layoutsMenu") else { return }
+        guard menu.identifier == NSUserInterfaceItemIdentifier("layoutsMenu") else {
+            menu.items.first { $0.action == #selector(checkForUpdates) }?.title = updater.status
+            return
+        }
         menu.removeAllItems()
         let layouts = layoutStore.layouts(for: currentSignature())
         if layouts.isEmpty {
@@ -257,12 +289,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     // MARK: - Onboarding / Preferences
 
+    @objc private func checkForUpdates() {
+        guard !updater.isBusy else { return }
+        closeSwitcher()
+        endFocus()
+        DispatchQueue.main.async { [weak self] in self?.updater.check() }
+    }
+
     @objc private func showAbout() {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "Mado",
-            .applicationVersion: "1.0.0",
-            .credits: NSAttributedString(string: "ウィンドウの選択と配置\nオフライン・日本語 UI")
+            .applicationVersion: updater.version,
+            .credits: NSAttributedString(string: "ウィンドウの選択と配置")
         ])
     }
 
@@ -505,16 +544,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         focusDimmer.show(around: window.frame, targetIdentity: window.identity)
         var lastFrame = window.frame
         focusTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid,
-                  let frame = WindowManager.focusFrame(of: window),
-                  NSScreen.screens.contains(where: { $0.frame.intersects(frame) }) else {
-                self.endFocus()
-                return
-            }
-            if frame != lastFrame {
-                lastFrame = frame
-                self.focusDimmer.show(around: frame, targetIdentity: window.identity)
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == window.pid,
+                      let frame = WindowManager.focusFrame(of: window),
+                      NSScreen.screens.contains(where: { $0.frame.intersects(frame) }) else {
+                    self.endFocus()
+                    return
+                }
+                if frame != lastFrame {
+                    lastFrame = frame
+                    self.focusDimmer.show(around: frame, targetIdentity: window.identity)
+                }
             }
         }
         if focusEscMonitor == nil {
@@ -554,6 +595,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(endFocusAction) { return focusDimmer.isActive }
+        if menuItem.action == #selector(checkForUpdates) { return !updater.isBusy }
         return true
     }
 

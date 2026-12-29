@@ -1,5 +1,4 @@
 #!/bin/bash
-# Mado をリリースビルドし、ad hoc 署名済みの build/Mado.app を作成する。
 # ネットワークアクセスは行わない。
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,9 +26,8 @@ cp "$ROOT/build/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-echo "==> ad hoc sign"
-codesign --force --sign - --timestamp=none "$APP"
-codesign --verify --verbose=2 "$APP"
+echo "==> 署名"
+"$ROOT/scripts/sign-app.sh" "$APP"
 
 echo "==> self-test in bundle"
 "$APP/Contents/MacOS/Mado" --self-test
