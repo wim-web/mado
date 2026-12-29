@@ -86,7 +86,7 @@ final class ThumbnailMatchingTests: XCTestCase {
 
     private func appKit(_ title: String?, bundleID: String? = nil) -> ThumbnailMatching.Window {
         ThumbnailMatching.Window(pid: 11, frame: CGRect(x: 30, y: 580, width: 220, height: 180),
-                                 title: title)
+                                 title: title, bundleID: bundleID)
     }
 
     private func topLeft(_ title: String?) -> ThumbnailMatching.Window {

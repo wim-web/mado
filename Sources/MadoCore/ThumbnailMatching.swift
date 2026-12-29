@@ -19,11 +19,22 @@ public enum ThumbnailMatching {
         public let pid: Int32
         public let frame: CGRect
         public let title: String?
+        private let bundleID: String?
 
-        public init(pid: Int32, frame: CGRect, title: String?) {
+        public init(pid: Int32, frame: CGRect, title: String?, bundleID: String? = nil) {
             self.pid = pid
             self.frame = frame
             self.title = title.flatMap { $0.isEmpty ? nil : $0 }
+            self.bundleID = bundleID
+        }
+
+        fileprivate func matchesUniqueCaptureTitle(_ captureTitle: String?) -> Bool {
+            guard let title, let captureTitle else { return true }
+            if title == captureTitle { return true }
+            guard bundleID == "com.google.Chrome",
+                  let page = title.range(of: captureTitle, options: [.anchored, .literal]) else { return false }
+            let decoration = title[page.upperBound...]
+            return decoration.wholeMatch(of: #/ - (?:.+ - )?Google Chrome - .+/#.dotMatchesNewlines()) != nil
         }
     }
 
@@ -42,9 +53,11 @@ public enum ThumbnailMatching {
         var matches: [Int: Int] = [:]
         for (bounds, candidates) in appKitGroups {
             guard let captures = captureGroups[bounds] else { continue }
-            if candidates.count == 1, captures.count == 1,
-               appKitWindows[candidates[0]].title == nil || topLeftWindows[captures[0]].title == nil {
-                matches[candidates[0]] = captures[0]
+            if candidates.count == 1, captures.count == 1 {
+                let candidate = candidates[0], capture = captures[0]
+                if appKitWindows[candidate].matchesUniqueCaptureTitle(topLeftWindows[capture].title) {
+                    matches[candidate] = capture
+                }
                 continue
             }
 

@@ -25,7 +25,9 @@ enum CycleThumbnails {
                   sources.contains(id: window.windowID, pid: pid, frame: window.frame) else { return nil }
             return (window, ThumbnailMatching.Window(pid: pid, frame: window.frame, title: window.title))
         }
-        let candidates = windows.map { ThumbnailMatching.Window(pid: $0.pid, frame: $0.frame, title: $0.title) }
+        let candidates = windows.map {
+            ThumbnailMatching.Window(pid: $0.pid, frame: $0.frame, title: $0.title, bundleID: $0.bundleID)
+        }
         let matches = ThumbnailMatching.matchedIndices(for: candidates, in: sourcesForMatching.map(\.metadata),
                                                        primaryHeight: primaryHeight)
         let preferred = windows.indices.contains(preferredIndex) ? preferredIndex : 0

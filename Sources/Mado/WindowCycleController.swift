@@ -9,7 +9,7 @@ final class WindowCycleController {
         let id = UUID()
         let modifiers: NSEvent.ModifierFlags
         let showAfter: TimeInterval
-        var display: DisplayInfo
+        let display: DisplayInfo
         let sources: ThumbnailMatching.Sources
         let onCommit: (ManagedWindow) -> Void
     }
@@ -35,8 +35,7 @@ final class WindowCycleController {
         guard WindowManager.isAccessibilityTrusted else { return }
         let displays = WindowManager.displays()
         let mouse = NSEvent.mouseLocation
-        let mouseDisplay = displays.first { $0.frame.contains(mouse) }
-        guard let provisionalDisplay = mouseDisplay ?? displays.first else { return }
+        guard let display = displays.first(where: { NSMouseInRect(mouse, $0.frame, false) }) else { return }
 
         var modifiers: NSEvent.ModifierFlags = []
         if shortcut.modifiers & Shortcut.control != 0 { modifiers.insert(.control) }
@@ -46,14 +45,14 @@ final class WindowCycleController {
         let primaryHeight = WindowManager.primaryHeight()
         let (frontToBack, sources) = Self.windowStack(primaryHeight: primaryHeight)
         let hold = Hold(modifiers: modifiers, showAfter: deadline,
-                        display: provisionalDisplay, sources: sources, onCommit: onCommit)
+                        display: display, sources: sources, onCommit: onCommit)
         self.hold = hold
         cycle.begin(direction)
 
         let focusedPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let visiblePIDs = Set(frontToBack.map(\.pid))
         let apps = WindowManager.applicationSnapshots(visiblePIDs: visiblePIDs)
-        captureInput(on: provisionalDisplay)
+        captureInput(on: display)
         guard self.hold?.id == hold.id else { return }
 
         let id = hold.id
@@ -61,7 +60,7 @@ final class WindowCycleController {
             let snapshot = WindowManager.accessibilitySnapshot(apps: apps, focusedPID: focusedPID, primaryHeight: primaryHeight)
             guard !Task.isCancelled else { return }
             await self?.finishLoading(id: id, windows: snapshot.windows, focused: snapshot.focused,
-                                      frontToBack: frontToBack, mouseDisplay: mouseDisplay, displays: displays)
+                                      frontToBack: frontToBack)
         }
     }
 
@@ -79,16 +78,9 @@ final class WindowCycleController {
     }
 
     private func finishLoading(id: UUID, windows: [ManagedWindow], focused: ManagedWindow?,
-                               frontToBack: [SwitcherWindowBounds], mouseDisplay: DisplayInfo?, displays: [DisplayInfo]) {
-        guard hold?.id == id else { return }
+                               frontToBack: [SwitcherWindowBounds]) {
+        guard let hold, hold.id == id else { return }
         loadTask = nil
-        guard let display = mouseDisplay
-            ?? focused.flatMap({ WindowManager.display(containing: $0.frame, in: displays) })
-            ?? displays.first else {
-            cancel()
-            return
-        }
-        hold?.display = display
 
         let eligible = windows.filter { !$0.isMinimized }
         let candidates = eligible.map {
@@ -97,7 +89,7 @@ final class WindowCycleController {
         }
         let focusedIndex = focused.flatMap { current in eligible.firstIndex { CFEqual(current.ax, $0.ax) } }
         let indices = WindowCycleCandidate.orderedIndices(in: candidates, frontToBack: frontToBack,
-                                                          focusedIndex: focusedIndex, display: display.frame)
+                                                          focusedIndex: focusedIndex, display: hold.display.frame)
         let target = cycle.load(targets: indices.map { eligible[$0] },
                                 focusedIndex: focusedIndex.flatMap { indices.firstIndex(of: $0) })
         if cycle.isHolding {

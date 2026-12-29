@@ -122,7 +122,10 @@ public struct WindowCycleCandidate {
 
     public static func orderedIndices(in candidates: [Self], frontToBack: [SwitcherWindowBounds],
                                       focusedIndex: Int?, display: CGRect) -> [Int] {
-        let visibleStack = frontToBack.filter { !$0.frame.isEmpty }
+        let visibleStack = frontToBack.filter {
+            let overlap = $0.frame.intersection(display)
+            return !overlap.isNull && overlap.width > 0 && overlap.height > 0
+        }
         let visibleCounts = visibleStack.reduce(into: [SwitcherWindowBounds: Int]()) { $0[$1, default: 0] += 1 }
         let byBounds = Dictionary(grouping: candidates.indices, by: { candidates[$0].bounds })
         var matches = [SwitcherWindowBounds: ArraySlice<Int>]()
@@ -144,7 +147,6 @@ public struct WindowCycleCandidate {
         if let index = ordered.firstIndex(where: { $0 == focusedIndex }) {
             ordered.insert(ordered.remove(at: index), at: 0)
         }
-        let local = ordered.filter { !candidates[$0].bounds.frame.intersection(display).isEmpty }
-        return local.contains(where: { $0 != focusedIndex }) ? local : ordered
+        return ordered
     }
 }
