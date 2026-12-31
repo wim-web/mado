@@ -163,7 +163,7 @@ public struct PlacementSettings: Codable, Equatable, Sendable {
         overrides.removeValue(forKey: id.uuidString)
     }
 
-    public func validationError(launcher: Shortcut) -> String? {
+    public func validationError(launcher: Shortcut, title: String = "検索・配置パネルを開く") -> String? {
         var ids = Set<UUID>()
         for placement in custom {
             guard placement.isValid else {
@@ -174,20 +174,20 @@ public struct PlacementSettings: Codable, Equatable, Sendable {
             }
         }
 
-        let shortcuts = [(title: "Mado を開く", shortcut: launcher)] + placements.compactMap { placement in
+        let shortcuts = [(title: title, shortcut: launcher)] + placements.compactMap { placement in
             shortcut(for: placement).map { (title: placement.title, shortcut: $0) }
         }
         let supportedModifiers = Shortcut.cmd | Shortcut.control | Shortcut.option | Shortcut.shift
         var assigned: [Binding: String] = [:]
         for (title, shortcut) in shortcuts {
-            guard shortcut.hasModifier else { return "「\(title)」には ⌘・⌃・⌥ のいずれかを含めてください。" }
+            guard shortcut.hasModifier else { return "「\(title)」には ⌘ Command・⌃ Control・⌥ Option のいずれかを含めてください。" }
             guard shortcut.modifiers & ~supportedModifiers == 0,
                   shortcut.keyCode <= 126, !(54...63).contains(shortcut.keyCode) else {
                 return "「\(title)」には使用できないキーが含まれています。"
             }
             let binding = Binding(shortcut)
             guard !binding.isReserved else {
-                return "「\(title)」のショートカット \(shortcut.display) は既存の操作に使用されています。"
+                return "「\(title)」のショートカット \(shortcut.readableDisplay) は既存の操作に使用されています。"
             }
             if let previous = assigned[binding] {
                 return "「\(previous)」と「\(title)」のショートカットが重複しています。"

@@ -23,6 +23,32 @@ final class ControlProfileTests: XCTestCase {
         XCTAssertEqual(profile.placements.shortcut(for: .builtIn(.rightHalf))?.modifiers, Shortcut.control | Shortcut.cmd)
     }
 
+    func testReadableKeyNamesPreserveStoredShortcuts() throws {
+        let launcher = Shortcut.defaultShortcut
+        XCTAssertEqual(launcher.keyNames, ["⌥ Option", "⌘ Command", "K"])
+        XCTAssertEqual(launcher.readableDisplay, "⌥ Option + ⌘ Command + K")
+        XCTAssertEqual(reference.cycle.keyNames, ["⌃ Control", "⇥ Tab"])
+        XCTAssertEqual(reference.cycle.reversedCycle.keyNames, ["⌃ Control", "⇧ Shift", "⇥ Tab"])
+        XCTAssertEqual(reference.rectangle["leftHalf"]?.keyNames, ["⌃ Control", "⌘ Command", "←"])
+
+        let saved = Shortcut(keyCode: 121, modifiers: Shortcut.control | Shortcut.option | Shortcut.shift | Shortcut.cmd,
+                             display: "⌃⌥⇧⌘Page Down")
+        let restored = try JSONDecoder().decode(Shortcut.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(restored.keyNames, ["⌃ Control", "⌥ Option", "⇧ Shift", "⌘ Command", "⇟ Page Down"])
+        XCTAssertEqual(restored.display, "⌃⌥⇧⌘Page Down")
+    }
+
+    func testSpecialKeyCaptionsKeepSymbolsAndNamesTogether() {
+        for (code, key, caption): (UInt32, String, String) in [
+            (48, "Tab", "⇥ Tab"), (36, "↩", "↩ Return"), (51, "⌫", "⌫ Delete"),
+            (117, "⌦", "⌦ Forward Delete"), (53, "⎋", "⎋ Esc"), (49, "Space", "␣ Space"),
+            (30, "]", "]"), (102, "英数", "英数"), (124, "→", "→")
+        ] {
+            let shortcut = Shortcut(keyCode: code, modifiers: Shortcut.cmd, display: "⌘" + key)
+            XCTAssertEqual(shortcut.keyNames, ["⌘ Command", caption])
+        }
+    }
+
     func testRetainsExplicitBindingsDisabledActionsAndCustomGeometryOnUpgrade() throws {
         var old = PlacementSettings()
         let key = Shortcut(keyCode: 40, modifiers: Shortcut.control | Shortcut.shift, display: "⌃⇧K")

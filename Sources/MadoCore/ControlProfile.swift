@@ -6,9 +6,8 @@ public extension Shortcut {
     }
 
     var reversedCycle: Shortcut {
-        let key = String(display.drop(while: { "⌃⌥⇧⌘".contains($0) }))
         let flags = modifiers | Shortcut.shift
-        return Shortcut(keyCode: keyCode, modifiers: flags, display: Shortcut.displayString(modifiers: flags, key: key))
+        return Shortcut(keyCode: keyCode, modifiers: flags, display: Shortcut.displayString(modifiers: flags, key: keyLabel))
     }
 }
 
@@ -27,13 +26,13 @@ public struct ControlProfile: Codable, Equatable {
         if let error = placements.validationError(launcher: launcher) { return error }
         guard let cycle else { return nil }
         guard cycle.modifiers & Shortcut.shift == 0 else {
-            return "逆順の切り替えに Shift を使います。Shift を含まないキーを選んでください。"
+            return "逆順の切り替えに ⇧ Shift を使います。⇧ Shift を含まないキーを選んでください。"
         }
         for chord in [cycle, cycle.reversedCycle] {
             if launcher.matches(chord) || placements.match(keyCode: chord.keyCode, modifiers: chord.modifiers) != nil {
-                return "切り替えキー \(chord.display) はほかの操作で使用中です。"
+                return "切り替えキー \(chord.readableDisplay) はほかの操作で使用中です。"
             }
-            if let error = placements.validationError(launcher: chord) { return error }
+            if let error = placements.validationError(launcher: chord, title: "窓を切り替える") { return error }
         }
         return nil
     }
