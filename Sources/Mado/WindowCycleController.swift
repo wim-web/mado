@@ -50,7 +50,10 @@ final class WindowCycleController {
         cycle.begin(direction)
 
         let focusedPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let visiblePIDs = Set(frontToBack.map(\.pid))
+        // 入力用のパネルがキーウィンドウになる前に、Mado の窓とフォーカスを取得する。
+        let localWindows = NSApp.isHidden ? [] : WindowManager.localWindows()
+        let localFocus = WindowManager.focusedLocalWindow
+        let visiblePIDs = Set(frontToBack.lazy.filter { $0.frame.intersects(display.frame) }.map(\.pid))
         let apps = WindowManager.applicationSnapshots(visiblePIDs: visiblePIDs)
         captureInput(on: display)
         guard self.hold?.id == hold.id else { return }
@@ -59,7 +62,8 @@ final class WindowCycleController {
         loadTask = Task.detached(priority: .userInitiated) { [weak self] in
             let snapshot = WindowManager.accessibilitySnapshot(apps: apps, focusedPID: focusedPID, primaryHeight: primaryHeight)
             guard !Task.isCancelled else { return }
-            await self?.finishLoading(id: id, windows: snapshot.windows, focused: snapshot.focused,
+            await self?.finishLoading(id: id, windows: snapshot.windows + localWindows,
+                                      focused: localFocus ?? snapshot.focused,
                                       frontToBack: frontToBack)
         }
     }
@@ -87,7 +91,7 @@ final class WindowCycleController {
             WindowCycleCandidate(bounds: SwitcherWindowBounds(pid: $0.pid, frame: $0.frame),
                                  accessibilityOrder: $0.accessibilityOrder)
         }
-        let focusedIndex = focused.flatMap { current in eligible.firstIndex { CFEqual(current.ax, $0.ax) } }
+        let focusedIndex = focused.flatMap { current in eligible.firstIndex { current.handle == $0.handle } }
         let indices = WindowCycleCandidate.orderedIndices(in: candidates, frontToBack: frontToBack,
                                                           focusedIndex: focusedIndex, display: hold.display.frame)
         let target = cycle.load(targets: indices.map { eligible[$0] },
@@ -365,7 +369,7 @@ struct WindowCycleView: View {
                 Text("← → 選択　 Esc キャンセル")
                     .font(.system(size: 11))
                 if layout.showsPermissionHint {
-                    Text("サムネイルの許可は「設定 → 権限と使い方」")
+                    Text("サムネイルの許可は「設定 → 権限」")
                         .font(.system(size: 10))
                 }
             }

@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var reference = ReferenceShortcuts.local()
     private var cycleKey: Shortcut?
     private let cycle = WindowCycleController()
-    private var lastPlacement: (id: String, window: AXUIElement, frame: CGRect)?
+    private var lastPlacement: (id: String, window: ManagedWindow.Handle, frame: CGRect)?
     private var delegatedKeys: [HotKeyAction: String] = [:]
     private let layoutStore = LayoutStore()
     private var undoHistory = UndoHistory()
@@ -175,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         statusItem.length = hasUpdate ? NSStatusItem.variableLength : NSStatusItem.squareLength
         button.imagePosition = hasUpdate ? .imageLeading : .imageOnly
         button.title = hasUpdate ? " •" : ""
-        button.toolTip = "Mado — ウィンドウの選択と配置（\(shortcut.display)）\(availability)"
+        button.toolTip = "Mado — 検索・配置パネルを開く（\(shortcut.readableDisplay)）\(availability)"
         button.setAccessibilityLabel("Mado\(availability)")
     }
 
@@ -188,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         appMenu.addItem(menuItem("Mado について", #selector(showAbout)))
         appMenu.addItem(menuItem(updater.status, #selector(checkForUpdates)))
         appMenu.addItem(.separator())
-        appMenu.addItem(menuItem("権限と使い方…", #selector(showOnboarding)))
+        appMenu.addItem(menuItem("権限…", #selector(showOnboarding)))
         appMenu.addItem(menuItem("設定…", #selector(showPreferences), key: ","))
         appMenu.addItem(.separator())
         appMenu.addItem(menuItem("Mado を終了", #selector(quit), key: "q"))
@@ -209,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func buildStatusMenu() -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
-        menu.addItem(menuItem("ウィンドウを選ぶ…  (\(shortcut.display))", #selector(openSwitcherAction)))
+        menu.addItem(menuItem("検索・配置パネルを開く…  (\(shortcut.readableDisplay))", #selector(openSwitcherAction)))
         menu.addItem(.separator())
         let windowItem = NSMenuItem(title: "ウィンドウ", action: nil, keyEquivalent: "")
         windowItem.submenu = buildWindowMenu(includeOpen: false)
@@ -218,7 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         layoutItem.submenu = buildLayoutMenu()
         menu.addItem(layoutItem)
         menu.addItem(.separator())
-        menu.addItem(menuItem("権限と使い方…", #selector(showOnboarding)))
+        menu.addItem(menuItem("権限…", #selector(showOnboarding)))
         menu.addItem(menuItem("設定…", #selector(showPreferences), key: ","))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Mado \(updater.version)", action: nil, keyEquivalent: ""))
@@ -238,14 +238,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func buildWindowMenu(includeOpen: Bool = true) -> NSMenu {
         let menu = NSMenu(title: "ウィンドウ")
         if includeOpen {
-            menu.addItem(menuItem("ウィンドウを選ぶ…  (\(shortcut.display))", #selector(openSwitcherAction)))
+            menu.addItem(menuItem("検索・配置パネルを開く…  (\(shortcut.readableDisplay))", #selector(openSwitcherAction)))
         }
         menu.addItem(menuItem("2つの窓を入れ替える…", #selector(openSwitcherForSwap)))
         menu.addItem(.separator())
         let lastItem = NSMenuItem(title: "直前の窓", action: nil, keyEquivalent: "")
         let lastMenu = NSMenu(title: "直前の窓")
         for kind in placements.placements {
-            let hint = placements.shortcut(for: kind).map { "  (\($0.display))" } ?? ""
+            let hint = placements.shortcut(for: kind).map { "  (\($0.readableDisplay))" } ?? ""
             let item = menuItem(kind.title + hint, #selector(applyLayoutToLast(_:)))
             item.representedObject = kind.id
             lastMenu.addItem(item)
@@ -372,7 +372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if let action = failures.first(where: { old[$0] != requested[$0] }), let key = requested[action] {
             if prefsModel?.recording != nil { hotKeys.unregister() }
             else { registerCurrentKeys() }
-            return "\(key.display) を登録できません。別のキーを指定してください。"
+            return "\(key.readableDisplay) を登録できません。別のキーを指定してください。"
         }
         failedKeys = failures
         shortcut = profile.launcher
@@ -440,9 +440,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func showOnboarding() {
         if onboardingWindow == nil {
-            let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 540),
-                               styleMask: [.titled, .closable, .miniaturizable],
-                               backing: .buffered, defer: false)
+            let win = MadoWindow(contentRect: NSRect(origin: .zero, size: OnboardingView.contentSize),
+                                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                 backing: .buffered, defer: false)
             win.title = "Mado へようこそ"
             win.isReleasedWhenClosed = false
             win.delegate = self
@@ -477,9 +477,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
             prefsModel = pm
             updateConflicts()
-            let win = NSWindow(contentRect: NSRect(origin: .zero, size: PreferencesView.contentSize),
-                               styleMask: [.titled, .closable],
-                               backing: .buffered, defer: false)
+            let win = MadoWindow(contentRect: NSRect(origin: .zero, size: PreferencesView.contentSize),
+                                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                 backing: .buffered, defer: false)
             win.title = "Mado の設定"
             win.isReleasedWhenClosed = false
             win.delegate = self
@@ -489,6 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             prefsWindow = win
         }
         NSApp.activate(ignoringOtherApps: true)
+        if prefsWindow?.isMiniaturized == true { prefsWindow?.deminiaturize(nil) }
         prefsWindow?.makeKeyAndOrderFront(nil)
     }
 
@@ -562,7 +563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             m.select(first)
         }
         if failedKeys.contains(.launcher) {
-            m.setStatus("一覧の起動キーが競合しています。設定で変更してください。", error: true)
+            m.setStatus("検索・配置パネルのショートカットが競合しています。設定で変更してください。", error: true)
         }
         if swapMode && m.windows.count < 2 {
             m.setStatus("入れ替えには2つ以上の操作可能な窓が必要です", error: true)
@@ -780,18 +781,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             return
         }
         let repeated = reference.repeatResize && lastPlacement.map {
-            $0.id == kind.id && CFEqual($0.window, w.ax) &&
+            $0.id == kind.id && $0.window == w.handle &&
             abs($0.frame.minX - w.frame.minX) <= 2 && abs($0.frame.minY - w.frame.minY) <= 2 &&
             abs($0.frame.width - w.frame.width) <= 2 && abs($0.frame.height - w.frame.height) <= 2
         } == true
         let target = kind.frame(visibleFrame: display.visibleFrame, currentFrame: w.frame, repeated: repeated)
         if target == w.frame {
-            lastPlacement = (kind.id, w.ax, w.frame)
+            lastPlacement = (kind.id, w.handle, w.frame)
             return
         }
         do {
             try WindowManager.setFrame(target, for: w)
-            lastPlacement = (kind.id, w.ax, WindowManager.focusFrame(of: w) ?? target)
+            lastPlacement = (kind.id, w.handle, WindowManager.focusFrame(of: w) ?? target)
             undoHistory.push(UndoRecord(title: kind.title, changes: [FrameChange(identity: w.identity, frame: w.frame)]))
             lastWindowIdentity = w.identity
             model?.reload(select: w.identity)
@@ -875,7 +876,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc private func applyLayoutToLast(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let kind = placements.placements.first(where: { $0.id == raw }) else { return }
         guard let identity = lastWindowIdentity else {
-            showAlert("まだ窓を操作していません", informative: "「ウィンドウを選ぶ…」から窓を選んでください。")
+            showAlert("まだ窓を操作していません", informative: "検索・配置パネルから窓を選んでください。")
             return
         }
         guard let w = WindowManager.findWindow(identity) else {
@@ -947,7 +948,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func saveLayoutAction() {
         guard WindowManager.isAccessibilityTrusted else {
-            showAlert("アクセシビリティが許可されていません", informative: "「権限と使い方…」から許可してください。")
+            showAlert("アクセシビリティが許可されていません", informative: "「権限…」から許可してください。")
             return
         }
         let windows = WindowManager.enumerateWindows().filter { $0.isMovable }
@@ -1019,7 +1020,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     private func restoreLayout(named name: String, auto: Bool) {
         guard WindowManager.isAccessibilityTrusted else {
-            if !auto { showAlert("アクセシビリティが許可されていません", informative: "「権限と使い方…」から許可してください。") }
+            if !auto { showAlert("アクセシビリティが許可されていません", informative: "「権限…」から許可してください。") }
             return
         }
         let displays = currentDisplays()

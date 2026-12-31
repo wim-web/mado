@@ -12,6 +12,7 @@ let package = Package(
         .target(name: "MadoCore", path: "Sources/MadoCore"),
         .executableTarget(name: "Mado", dependencies: ["MadoCore"], path: "Sources/Mado"),
         .testTarget(name: "MadoCoreTests", dependencies: ["MadoCore"], path: "Tests/MadoCoreTests"),
+        .testTarget(name: "MadoTests", dependencies: ["Mado", "MadoCore"]),
     ],
     swiftLanguageVersions: [.v5]
 )
