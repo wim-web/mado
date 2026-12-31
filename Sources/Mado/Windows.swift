@@ -4,6 +4,7 @@ import SwiftUI
 import MadoCore
 
 struct OnboardingView: View {
+    static let contentSize = NSSize(width: 540, height: 370)
     let onClose: () -> Void
     @State private var trusted = WindowManager.isAccessibilityTrusted
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -27,20 +28,6 @@ struct OnboardingView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(MadoTheme.card.opacity(0.9)))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(MadoTheme.hairline.opacity(0.7), lineWidth: 1))
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Label("使い方", systemImage: "keyboard")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(MadoTheme.textPrimary)
-                    tipRow("一覧を開く", "メニューバーの窓アイコン、または設定したショートカット")
-                    tipRow("選ぶ・決定", "検索、↑↓ で選択、Return で前面へ、Esc で中止")
-                    tipRow("配置する", "右側の図形ボタン、または「キー設定」で割り当てたキー")
-                    tipRow("取り消す", "⌘Z。直前の窓は「ウィンドウ」メニューから")
-                }
-                .padding(11)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(MadoTheme.card.opacity(0.9)))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(MadoTheme.hairline.opacity(0.7), lineWidth: 1))
 
                 Spacer(minLength: 0)
 
@@ -91,7 +78,7 @@ struct OnboardingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(MadoTheme.panelSolid)
         }
-        .frame(width: 620, height: 540)
+        .frame(minWidth: Self.contentSize.width, minHeight: Self.contentSize.height)
         .onReceive(timer) { _ in
             let now = WindowManager.isAccessibilityTrusted
             if now != trusted { trusted = now }
@@ -107,8 +94,14 @@ struct OnboardingView: View {
             ], startPoint: .topLeading, endPoint: .bottomTrailing)
             OnboardingClouds()
             VStack(spacing: 3) {
-                CuteMascot()
-                    .frame(width: 76, height: 70)
+                Image(nsImage: NSApp.applicationIconImage)
+                    .renderingMode(.original)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFit()
+                    .frame(width: 78, height: 78)
+                    .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                    .accessibilityHidden(true)
                     .shadow(color: Color.black.opacity(0.10), radius: 7, y: 3)
                 Text("Mado")
                     .font(.system(size: 27, weight: .bold, design: .rounded))
@@ -129,21 +122,6 @@ struct OnboardingView: View {
                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(MadoTheme.textPrimary)
             Text(body)
-                .font(.system(size: 11.5, design: .rounded))
-                .foregroundStyle(MadoTheme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func tipRow(_ label: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(label)
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(MadoTheme.accent)
-                .padding(.horizontal, 7).padding(.vertical, 2)
-                .background(Capsule().fill(MadoTheme.accentSoft))
-                .frame(width: 82, alignment: .leading)
-            Text(text)
                 .font(.system(size: 11.5, design: .rounded))
                 .foregroundStyle(MadoTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -183,57 +161,6 @@ struct OnboardingClouds: View {
     }
 }
 
-struct CuteMascot: View {
-    var body: some View {
-        GeometryReader { geo in
-            let s = min(geo.size.width, geo.size.height)
-            ZStack {
-                // Ears
-                ZStack {
-                    RoundedRectangle(cornerRadius: s * 0.10, style: .continuous).fill(Color.white).frame(width: s * 0.30, height: s * 0.34)
-                    RoundedRectangle(cornerRadius: s * 0.06, style: .continuous).fill(Color(.sRGB, red: 0.42, green: 0.44, blue: 0.58)).frame(width: s * 0.20, height: s * 0.23)
-                }
-                .rotationEffect(.degrees(-24)).offset(x: -s * 0.22, y: -s * 0.24)
-                ZStack {
-                    RoundedRectangle(cornerRadius: s * 0.10, style: .continuous).fill(Color.white).frame(width: s * 0.30, height: s * 0.34)
-                    RoundedRectangle(cornerRadius: s * 0.06, style: .continuous).fill(Color(.sRGB, red: 0.42, green: 0.44, blue: 0.58)).frame(width: s * 0.20, height: s * 0.23)
-                }
-                .rotationEffect(.degrees(24)).offset(x: s * 0.22, y: -s * 0.24)
-                // Head
-                Ellipse().fill(Color.white).frame(width: s * 0.84, height: s * 0.72).offset(y: s * 0.04)
-                // Closed happy eyes
-                HStack(spacing: s * 0.22) {
-                    Capsule().fill(Color(.sRGB, red: 0.24, green: 0.26, blue: 0.36)).frame(width: s * 0.13, height: s * 0.035)
-                        .rotationEffect(.degrees(8))
-                    Capsule().fill(Color(.sRGB, red: 0.24, green: 0.26, blue: 0.36)).frame(width: s * 0.13, height: s * 0.035)
-                        .rotationEffect(.degrees(-8))
-                }
-                .offset(y: s * 0.02)
-                // Blush
-                HStack(spacing: s * 0.38) {
-                    Circle().fill(Color(.sRGB, red: 1.0, green: 0.62, blue: 0.66).opacity(0.75)).frame(width: s * 0.10, height: s * 0.07)
-                    Circle().fill(Color(.sRGB, red: 1.0, green: 0.62, blue: 0.66).opacity(0.75)).frame(width: s * 0.10, height: s * 0.07)
-                }
-                .offset(y: s * 0.11)
-                // Nose + mouth
-                VStack(spacing: 0) {
-                    Ellipse().fill(Color(.sRGB, red: 0.22, green: 0.24, blue: 0.34)).frame(width: s * 0.08, height: s * 0.055)
-                    Path { p in
-                        p.move(to: CGPoint(x: s * 0.0, y: 0))
-                        p.addQuadCurve(to: CGPoint(x: s * 0.06, y: s * 0.04), control: CGPoint(x: s * 0.01, y: s * 0.06))
-                        p.move(to: CGPoint(x: s * 0.0, y: 0))
-                        p.addQuadCurve(to: CGPoint(x: -s * 0.06, y: s * 0.04), control: CGPoint(x: -s * 0.01, y: s * 0.06))
-                    }
-                    .stroke(Color(.sRGB, red: 0.22, green: 0.24, blue: 0.34), style: StrokeStyle(lineWidth: max(1.2, s * 0.022), lineCap: .round))
-                    .frame(width: s * 0.14, height: s * 0.06)
-                }
-                .offset(y: s * 0.12)
-            }
-            .frame(width: s, height: s)
-        }
-    }
-}
-
 enum PrefsShortcutTarget: Equatable {
     case launcher, cycle
     case placement(Placement)
@@ -257,7 +184,6 @@ final class PrefsModel: ObservableObject {
     @Published private(set) var recording: PrefsShortcutTarget?
     @Published private(set) var feedback: Feedback?
 
-    var shortcutDisplay: String { shortcut.display }
     var onApply: ((ControlProfile) -> String?)?
     var onRecordingChange: ((Bool) -> Void)?
     var onAutoRestoreChange: ((Bool) -> Void)?
@@ -367,7 +293,7 @@ final class PrefsModel: ObservableObject {
             error = apply(settings)
         }
         if error == nil { stopRecording() }
-        report(error, success: "\(candidate.display) に設定しました。")
+        report(error, success: "\(candidate.readableDisplay) に設定しました。")
     }
 
     private func apply(_ settings: PlacementSettings, launcher: Shortcut? = nil, cycle: Shortcut? = nil) -> String? {
@@ -389,7 +315,7 @@ enum PrefsPage: String, CaseIterable {
     var title: String {
         switch self {
         case .general: return "設定"
-        case .permissions: return "権限と使い方"
+        case .permissions: return "権限"
         case .keys: return "キー設定"
         case .custom: return "カスタム配置"
         }
@@ -404,13 +330,115 @@ enum PrefsPage: String, CaseIterable {
     }
 }
 
+private struct SidebarRow: View {
+    let item: PrefsPage
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: item.symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 18)
+                Text(item.title)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular, design: .rounded))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(selected ? MadoTheme.textPrimary : MadoTheme.textSecondary)
+            .padding(.horizontal, 9).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(selected ? MadoTheme.rowSelected : (hovered ? MadoTheme.rowHover : Color.clear)))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+// Only the preview subscribes to pointer movement. The shortcut list does not need to reflow.
+private final class PlacementPreviewState: ObservableObject {
+    @Published var hovered: Placement?
+}
+
+private struct PlacementPreview: View {
+    @ObservedObject var preview: PlacementPreviewState
+    let recording: PrefsShortcutTarget?
+
+    var body: some View {
+        let placement: Placement?
+        if case .placement(let target) = recording {
+            placement = target
+        } else {
+            placement = preview.hovered
+        }
+        return VStack(spacing: 7) {
+            MiniDesktop(icon: nil, rect: placement?.glyphRect ?? CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6),
+                        isPlacementPreview: placement != nil)
+                .frame(height: 88)
+                .accessibilityHidden(true)
+            Text(placement?.title ?? "配置プレビュー")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(MadoTheme.textSecondary)
+                .lineLimit(1)
+        }
+    }
+}
+
+/// Keep each key intact, wrapping long combinations at key boundaries.
+private struct KeycapLayout: Layout {
+    private let spacing: CGFloat = 4
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [[Int]] {
+        var lines = [[Int]]()
+        var used: CGFloat = 0
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            if lines.isEmpty || used + spacing + size.width > width {
+                lines.append([index])
+                used = size.width
+            } else {
+                lines[lines.count - 1].append(index)
+                used += spacing + size.width
+            }
+        }
+        return lines
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let ideal = sizes.reduce(0) { $0 + $1.width + spacing } - spacing
+        let width = max(sizes.map(\.width).max() ?? 0, min(proposal.width ?? ideal, ideal))
+        let height = rows(subviews, width: width).reduce(CGFloat.zero) { height, row in
+            height + (row.map { sizes[$0].height }.max() ?? 0) + spacing
+        }
+        return CGSize(width: width, height: max(0, height - spacing))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(subviews, width: bounds.width) {
+            let height = row.map { subviews[$0].sizeThatFits(.unspecified).height }.max() ?? 0
+            var x = bounds.maxX
+            for index in row.reversed() {
+                subviews[index].place(at: CGPoint(x: x, y: y + height / 2), anchor: .trailing, proposal: .unspecified)
+                x -= subviews[index].sizeThatFits(.unspecified).width + spacing
+            }
+            y += height + spacing
+        }
+    }
+}
+
 struct PreferencesView: View {
     static let contentSize = NSSize(width: 720, height: 500)
 
     @ObservedObject var model: PrefsModel
     @AppStorage(ThumbnailSizePreference.key) private var thumbnailSize: ThumbnailLayout.SizeMode?
     @State private var page: PrefsPage = .general
-    @State private var hoveredPage: PrefsPage?
+    @State private var preview = PlacementPreviewState()
     @State private var editedPlacement: CustomPlacement?
     @State private var deletedPlacement: CustomPlacement?
     @State private var trusted = WindowManager.isAccessibilityTrusted
@@ -422,7 +450,7 @@ struct PreferencesView: View {
             sidebar
             content
         }
-        .frame(width: Self.contentSize.width, height: Self.contentSize.height)
+        .frame(minWidth: 640, minHeight: 400)
         .background(MadoTheme.panelSolid)
         .sheet(item: $editedPlacement) { placement in
             CustomPlacementEditor(placement: placement, onSave: model.savePlacement)
@@ -437,6 +465,7 @@ struct PreferencesView: View {
             Text("「\(placement.name)」と割り当てたショートカットを削除します。")
         }
         .onReceive(timer) { _ in
+            guard page == .general || page == .permissions else { return }
             let now = WindowManager.isAccessibilityTrusted
             if now != trusted { trusted = now }
         }
@@ -459,9 +488,13 @@ struct PreferencesView: View {
             .padding(.bottom, 12)
 
             ForEach(PrefsPage.allCases, id: \.self) { item in
-                sidebarRow(item)
+                SidebarRow(item: item, selected: page == item) { selectPage(item) }
             }
             Spacer()
+            if page == .keys {
+                PlacementPreview(preview: preview, recording: model.recording)
+                Spacer()
+            }
             HStack(spacing: 5) {
                 Image(systemName: "checkmark.shield.fill")
                     .font(.system(size: 10))
@@ -477,32 +510,13 @@ struct PreferencesView: View {
         .background(MadoTheme.card.opacity(0.5))
     }
 
-    private func sidebarRow(_ item: PrefsPage) -> some View {
-        let selected = page == item
-        return Button {
-            guard page != item else { return }
-            model.stopRecording()
-            model.clearFeedback()
-            page = item
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: item.symbol)
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 18)
-                Text(item.title)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular, design: .rounded))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(selected ? MadoTheme.textPrimary : MadoTheme.textSecondary)
-            .padding(.horizontal, 9).padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(selected ? MadoTheme.rowSelected : (hoveredPage == item ? MadoTheme.rowHover : Color.clear)))
-            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { inside in hoveredPage = inside ? item : (hoveredPage == item ? nil : hoveredPage) }
+    private func selectPage(_ item: PrefsPage) {
+        guard page != item else { return }
+        model.stopRecording()
+        model.clearFeedback()
+        preview.hovered = nil
+        if item == .general || item == .permissions { trusted = WindowManager.isAccessibilityTrusted }
+        page = item
     }
 
     private var content: some View {
@@ -524,7 +538,7 @@ struct PreferencesView: View {
                 }
             }
             switch page {
-            case .general: generalPage
+            case .general: ScrollView { generalPage }
             case .permissions: permissionsPage
             case .keys: keysPage
             case .custom: customPage
@@ -546,6 +560,21 @@ struct PreferencesView: View {
         VStack(alignment: .leading, spacing: 10) {
             thumbnailSizeCard
             card {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Label("ショートカット", systemImage: "keyboard")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundStyle(MadoTheme.textPrimary)
+                        Spacer()
+                        Button("配置のキー設定…") { selectPage(.keys) }
+                            .controlSize(.small)
+                    }
+                    switchingShortcuts
+                    recordingPrompt
+                    feedback
+                }
+            }
+            card {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("モニター構成の変更時に自動復元")
@@ -566,43 +595,15 @@ struct PreferencesView: View {
                     .tint(MadoTheme.accent)
                 }
             }
-            card {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("現在の設定", systemImage: "sparkles")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(MadoTheme.textPrimary)
-                    HStack {
-                        Text("一覧を開くキー")
-                            .font(.system(size: 11.5, design: .rounded))
-                            .foregroundStyle(MadoTheme.textSecondary)
-                        Spacer()
-                        Text(model.shortcutDisplay)
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(MadoTheme.textPrimary)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(MadoTheme.keyCap))
-                    }
-                    HStack {
-                        Text("アクセシビリティ")
-                            .font(.system(size: 11.5, design: .rounded))
-                            .foregroundStyle(MadoTheme.textSecondary)
-                        Spacer()
-                        Text(trusted ? "許可済み" : "未許可")
-                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(trusted ? MadoTheme.success : MadoTheme.danger)
-                    }
-                    HStack {
-                        Text("自動復元")
-                            .font(.system(size: 11.5, design: .rounded))
-                            .foregroundStyle(MadoTheme.textSecondary)
-                        Spacer()
-                        Text(model.autoRestore ? "オン" : "オフ")
-                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(MadoTheme.textPrimary)
-                    }
-                }
+            HStack {
+                Text("アクセシビリティ")
+                    .foregroundStyle(MadoTheme.textSecondary)
+                Spacer()
+                Text(trusted ? "許可済み" : "未許可")
+                    .foregroundStyle(trusted ? MadoTheme.success : MadoTheme.danger)
             }
-            Spacer(minLength: 0)
+            .font(.system(size: 12, weight: .medium, design: .rounded))
+            .padding(.horizontal, 12)
             privacyFooter
         }
     }
@@ -649,20 +650,6 @@ struct PreferencesView: View {
                     accessibilityPermissionCard
                     if #available(macOS 14.0, *) {
                         screenRecordingPermissionCard
-                    }
-                    card {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Label("使い方", systemImage: "keyboard")
-                                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                .foregroundStyle(MadoTheme.textPrimary)
-                            if let cycle = model.cycleKey {
-                                tipLine("切り替え", "\(cycle.display) で選択、修飾キーを離して確定")
-                            }
-                            tipLine("一覧を開く", "メニューバーの窓アイコン、または \(model.shortcutDisplay)")
-                            tipLine("選ぶ・決定", "検索、↑↓ で選択、Return で前面へ、Esc で中止")
-                            tipLine("配置する", "右側の図形ボタン、または「キー設定」で割り当てたキー")
-                            tipLine("取り消す", "⌘Z。直前の窓は「ウィンドウ」メニューから")
-                        }
                     }
                 }
             }
@@ -755,54 +742,66 @@ struct PreferencesView: View {
         screenRecordingGranted = CGPreflightScreenCaptureAccess()
     }
 
-    private func tipLine(_ label: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 7) {
-            Text(label)
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
+    @ViewBuilder private var switchingShortcuts: some View {
+        shortcutRow("窓を切り替える", shortcut: model.cycleKey, target: .cycle,
+                    defaultShortcut: model.reference.cycle, unavailable: model.cycleUnavailable)
+        Divider()
+        shortcutRow("検索・配置パネルを開く", shortcut: model.shortcut, target: .launcher,
+                    defaultShortcut: .defaultShortcut, unavailable: model.launcherUnavailable)
+    }
+
+    @ViewBuilder private var recordingPrompt: some View {
+        if model.recording != nil {
+            Text("⌘ Command・⌃ Control・⌥ Option のいずれかと一緒にキーを押してください。Esc で中止できます。")
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(MadoTheme.accent)
-                .padding(.horizontal, 6).padding(.vertical, 2)
-                .background(Capsule().fill(MadoTheme.accentSoft))
-                .frame(width: 72, alignment: .leading)
-            Text(text)
-                .font(.system(size: 10.5, design: .rounded))
-                .foregroundStyle(MadoTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var keysPage: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("切り替えキーを押すたびに次の窓へ進み、修飾キーを離すと確定します。Shift で逆順、Esc で中止できます。")
-                .fixedSize(horizontal: false, vertical: true)
-                .font(.system(size: 12))
-                .foregroundStyle(MadoTheme.textSecondary)
-            if model.recording != nil {
-                Text("⌘・⌃・⌥ のいずれかを含むキーを押してください。Esc で中止できます。")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(MadoTheme.accent)
+            if model.recording == nil {
+                Text("切り替えは ⇧ Shift で逆順になり、修飾キーを離すと確定します。\n検索・配置パネルでは、アプリ名やタイトルで窓を探して配置できます。")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: 12))
+                    .foregroundStyle(MadoTheme.textSecondary)
+            } else {
+                recordingPrompt
+                    .frame(minHeight: 30, alignment: .leading)
             }
             feedback
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     card {
-                        VStack(spacing: 6) {
-                            shortcutRow("窓を切り替える", shortcut: model.cycleKey, target: .cycle,
-                                        defaultShortcut: model.reference.cycle, unavailable: model.cycleUnavailable)
-                            Divider()
-                            shortcutRow("配置・検索の一覧を開く", shortcut: model.shortcut, target: .launcher,
-                                        defaultShortcut: .defaultShortcut, unavailable: model.launcherUnavailable)
-                        }
+                        VStack(spacing: 6) { switchingShortcuts }
                     }
                     card {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("ウィンドウの配置")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(MadoTheme.textPrimary)
+                        LazyVStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text("ウィンドウの配置")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(MadoTheme.textPrimary)
+                                Spacer()
+                                Text("ポインタを重ねて確認・図をクリックして変更")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(MadoTheme.textSecondary)
+                            }
                             ForEach(model.placements.placements) { placement in
-                                Divider()
-                                shortcutRow(placement.title, shortcut: model.placements.shortcut(for: placement),
-                                            target: .placement(placement), defaultShortcut: model.reference.initialShortcut(for: placement),
-                                            unavailable: model.unavailable.contains(placement.id))
+                                VStack(spacing: 5) {
+                                    Divider()
+                                    shortcutRow(placement.title, shortcut: model.placements.shortcut(for: placement),
+                                                target: .placement(placement), defaultShortcut: model.reference.initialShortcut(for: placement),
+                                                unavailable: model.unavailable.contains(placement.id))
+                                }
+                                .contentShape(Rectangle())
+                                .onHover { inside in
+                                    if inside { preview.hovered = placement }
+                                    else if preview.hovered == placement { preview.hovered = nil }
+                                }
+                                .onDisappear {
+                                    if preview.hovered == placement { preview.hovered = nil }
+                                }
                             }
                         }
                     }
@@ -820,54 +819,95 @@ struct PreferencesView: View {
         case .launcher: action = .launcher
         case .placement(let placement): action = .placement(placement.id)
         }
-        return HStack(spacing: 8) {
+        let toggleRecording = {
+            if isRecording { model.stopRecording() }
+            else { model.startRecording(target) }
+        }
+        let name = HStack(spacing: 8) {
+            if case .placement(let placement) = target {
+                Button(action: toggleRecording) {
+                    LayoutGlyph(placement: placement, highlighted: isRecording)
+                        .frame(width: 48, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.recording != nil && !isRecording)
+                .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(MadoTheme.textPrimary)
                     .lineLimit(1)
                     .help(title)
                 if let owner = model.delegated[action] {
-                    Text("\(owner) が使用中。終了すると Mado に切り替わります。")
-                        .font(.system(size: 10))
+                    Text("\(owner) が使用中")
+                        .font(.system(size: 11))
                         .foregroundStyle(MadoTheme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .help("\(owner) を終了すると Mado がこのキーを使います。")
                 } else if unavailable {
                     Label("キーを登録できません", systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 10))
+                        .font(.system(size: 11))
                         .foregroundStyle(MadoTheme.danger)
                 }
             }
-            Spacer(minLength: 2)
-            Text(isRecording ? "入力待ち…" : (shortcut?.display ?? "未設定"))
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(isRecording ? MadoTheme.accent : MadoTheme.textSecondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 6).fill(MadoTheme.keyCap))
-            Button(isRecording ? "中止" : "変更…") {
+        }
+        let editor = Button(action: toggleRecording) {
+            KeycapLayout {
                 if isRecording {
-                    model.stopRecording()
+                    Text("入力待ち…")
+                } else if let shortcut {
+                    ForEach(shortcut.keyNames, id: \.self) { key in
+                        Text(verbatim: key)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(MadoTheme.keyCap))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(MadoTheme.textTertiary.opacity(0.35)))
+                    }
                 } else {
-                    model.startRecording(target)
+                    Text("未設定").foregroundStyle(MadoTheme.textSecondary)
                 }
+                Text(isRecording ? "中止" : "変更…")
+                    .foregroundStyle(MadoTheme.accent)
+                    .padding(.leading, 4)
             }
-            .disabled(model.recording != nil && !isRecording)
-            .accessibilityLabel(isRecording ? "入力を中止" : "\(title)のキーを変更")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(MadoTheme.textPrimary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(model.recording != nil && !isRecording)
+        .accessibilityLabel(isRecording ? "入力を中止" : "「\(title)」のキーを変更")
+        .accessibilityValue(isRecording ? "入力待ち" : shortcut?.readableDisplay ?? "未設定")
+
+        let actions = HStack(spacing: 6) {
             if case .placement(let placement) = target {
                 Button("解除") { model.removeShortcut(for: placement) }
                     .disabled(shortcut == nil || model.recording != nil)
                     .accessibilityLabel("\(title)のキーを解除")
             }
-            if let defaultShortcut {
-                Button("初期値に戻す") { model.resetShortcut(for: target) }
-                    .disabled((shortcut == defaultShortcut && !unavailable) || model.recording != nil)
-                    .accessibilityLabel("\(title)のキーを初期値に戻す")
-                    .help(defaultShortcut.display)
+            if page == .keys, let defaultShortcut {
+                Button {
+                    model.resetShortcut(for: target)
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                }
+                .disabled((shortcut == defaultShortcut && !unavailable) || model.recording != nil)
+                .accessibilityLabel("「\(title)」のキーを初期値に戻す")
+                .help("初期値に戻す（\(defaultShortcut.readableDisplay)）")
             }
         }
         .controlSize(.small)
+        .fixedSize()
+
+        return HStack(spacing: 5) {
+            name.frame(width: 162, alignment: .leading)
+            Spacer(minLength: 0)
+            editor.layoutPriority(1)
+            actions
+        }
         .padding(.vertical, 3)
+        .contentShape(Rectangle())
     }
 
     private var customPage: some View {

@@ -124,6 +124,7 @@ final class SwitcherModel: ObservableObject {
         }
     }
 
+    @MainActor
     func reload(select identity: WindowIdentity? = nil) {
         trusted = WindowManager.isAccessibilityTrusted
         let previous = identity ?? selectedWindow?.identity
@@ -187,7 +188,7 @@ struct LayoutGlyph: View {
             let r = placement.glyphRect
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(MadoTheme.card)
+                    .fill(MadoTheme.rowSelected)
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
                     .fill(highlighted ? MadoTheme.accent : MadoTheme.accent.opacity(0.82))
                     .frame(width: w * r.width, height: h * r.height)
@@ -223,10 +224,11 @@ struct LayoutButton: View {
     private var shortcutText: String { shortcut?.display ?? "未設定" }
 
     private var help: String {
+        let keys = shortcut?.readableDisplay ?? "未設定"
         if unavailable {
-            return "\(placement.title)（\(shortcutText) はグローバルで使用できません）"
+            return "\(placement.title)（\(keys) はグローバルで使用できません）"
         }
-        return "\(placement.title)（\(shortcutText)）"
+        return "\(placement.title)（\(keys)）"
     }
 
     var body: some View {
@@ -247,7 +249,7 @@ struct LayoutButton: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
-                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(unavailable ? MadoTheme.danger : MadoTheme.textSecondary)
             }
             .frame(maxWidth: .infinity)
@@ -279,7 +281,7 @@ struct LayoutButton: View {
 // MARK: - Mini desktop diagram
 
 struct MiniDesktop: View {
-    let window: ManagedWindow
+    let icon: NSImage?
     let rect: CGRect
     let isPlacementPreview: Bool
 
@@ -313,7 +315,7 @@ struct MiniDesktop: View {
                         }
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if let icon = window.icon, windowWidth >= 22, windowHeight >= 33 {
+                        if let icon, windowWidth >= 22, windowHeight >= 33 {
                             Image(nsImage: icon).resizable().frame(width: 16, height: 16)
                                 .padding(3)
                         }
@@ -652,7 +654,7 @@ struct SwitcherView: View {
 
                     let target = placementDetails(for: w)
                     HStack(spacing: 12) {
-                        MiniDesktop(window: w, rect: target.diagramRect, isPlacementPreview: hoveredPlacement != nil)
+                        MiniDesktop(icon: w.icon, rect: target.diagramRect, isPlacementPreview: hoveredPlacement != nil)
                             .frame(width: 150, height: 96)
                         VStack(alignment: .leading, spacing: 5) {
                             Text(hoveredPlacement == nil ? "現在の配置" : "配置先")
