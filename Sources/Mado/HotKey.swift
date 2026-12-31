@@ -3,9 +3,22 @@ import Carbon.HIToolbox
 import MadoCore
 
 enum HotKeyAction: Hashable {
-    case launcher
     case cycle(reverse: Bool)
     case placement(String)
+}
+
+extension ControlProfile {
+    var bindings: [HotKeyAction: Shortcut] {
+        var result = [HotKeyAction: Shortcut]()
+        if let cycle {
+            result[.cycle(reverse: false)] = cycle
+            result[.cycle(reverse: true)] = cycle.reversedCycle
+        }
+        for placement in placements.placements {
+            result[.placement(placement.id)] = placements.shortcut(for: placement)
+        }
+        return result
+    }
 }
 
 final class HotKeyManager {

@@ -163,7 +163,7 @@ final class MadoCoreTests: XCTestCase {
     }
 
     func testShortcutReservedAndValidation() {
-        XCTAssertFalse(Shortcut.defaultShortcut.conflictsWithReserved)
+        XCTAssertFalse(Shortcut(keyCode: 48, modifiers: Shortcut.option, display: "⌥⇥").conflictsWithReserved)
         XCTAssertFalse(Shortcut(keyCode: 40, modifiers: Shortcut.option, display: "⌥K").conflictsWithReserved)
         XCTAssertTrue(Shortcut(keyCode: 48, modifiers: Shortcut.control, display: "⌃⇥").conflictsWithReserved)
         for key in UInt32(123)...126 {

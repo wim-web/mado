@@ -9,13 +9,12 @@ final class ControlProfileTests: XCTestCase {
         "center": [String: Int]()
     ])
 
-    func testSwitchingAndManualLauncherCoexist() throws {
-        let profile = ControlProfile.starting(from: nil, legacy: nil, reference: reference)
+    func testSwitchingAndPlacementBindingsFollowLocalPreferences() throws {
+        let profile = ControlProfile.starting(from: nil, reference: reference)
         let forward = try XCTUnwrap(profile.cycle)
         XCTAssertNil(profile.error)
         XCTAssertEqual(forward.display, "⌃⇥")
         XCTAssertEqual(forward.reversedCycle.display, "⌃⇧⇥")
-        XCTAssertNotEqual(forward, profile.launcher)
         XCTAssertEqual(profile.placements.shortcut(for: .builtIn(.firstThird))?.keyCode, 124)
         XCTAssertNil(profile.placements.shortcut(for: .builtIn(.center)))
         XCTAssertNil(reference.initialShortcut(for: .builtIn(.center)))
@@ -24,9 +23,9 @@ final class ControlProfileTests: XCTestCase {
     }
 
     func testReadableKeyNamesPreserveStoredShortcuts() throws {
-        let launcher = Shortcut.defaultShortcut
-        XCTAssertEqual(launcher.keyNames, ["⌥ Option", "⌘ Command", "K"])
-        XCTAssertEqual(launcher.readableDisplay, "⌥ Option + ⌘ Command + K")
+        let chord = Shortcut(keyCode: 40, modifiers: Shortcut.option | Shortcut.cmd, display: "⌥⌘K")
+        XCTAssertEqual(chord.keyNames, ["⌥ Option", "⌘ Command", "K"])
+        XCTAssertEqual(chord.readableDisplay, "⌥ Option + ⌘ Command + K")
         XCTAssertEqual(reference.cycle.keyNames, ["⌃ Control", "⇥ Tab"])
         XCTAssertEqual(reference.cycle.reversedCycle.keyNames, ["⌃ Control", "⇧ Shift", "⇥ Tab"])
         XCTAssertEqual(reference.rectangle["leftHalf"]?.keyNames, ["⌃ Control", "⌘ Command", "←"])
@@ -55,23 +54,25 @@ final class ControlProfileTests: XCTestCase {
         old.setShortcut(key, for: .builtIn(.leftHalf))
         old.setShortcut(nil, for: .builtIn(.rightHalf))
         old.custom.append(CustomPlacement(name: "Work", x: 8, y: 12, width: 60, height: 56))
-        let saved = ControlProfile(launcher: .defaultShortcut, cycle: nil, placements: old)
+        let saved = ControlProfile(cycle: nil, placements: old)
         let data = try JSONEncoder().encode(saved)
         let migrated = ControlProfile.starting(from: try JSONDecoder().decode(ControlProfile.self, from: data),
-                                              legacy: nil, reference: reference)
+                                              reference: reference)
         XCTAssertEqual(migrated.placements.shortcut(for: .builtIn(.leftHalf)), key)
         XCTAssertNil(migrated.placements.shortcut(for: .builtIn(.rightHalf)))
         XCTAssertEqual(migrated.placements.custom, old.custom)
         XCTAssertEqual(migrated.cycle, reference.cycle)
         let different = ReferenceShortcuts(altTab: [:], rectangle: [:])
-        XCTAssertEqual(ControlProfile.starting(from: migrated, legacy: nil, reference: different), migrated)
+        XCTAssertEqual(ControlProfile.starting(from: migrated, reference: different), migrated)
     }
 
     func testReverseChordCannotStealLayoutBinding() {
         var settings = PlacementSettings()
         settings.setShortcut(reference.cycle.reversedCycle, for: .builtIn(.leftHalf))
-        XCTAssertNotNil(ControlProfile(launcher: .defaultShortcut, cycle: reference.cycle, placements: settings).error)
-        XCTAssertNotNil(ControlProfile(launcher: reference.cycle, cycle: reference.cycle, placements: .init()).error)
+        XCTAssertNotNil(ControlProfile(cycle: reference.cycle, placements: settings).error)
+        settings.setShortcut(reference.cycle, for: .builtIn(.leftHalf))
+        XCTAssertNotNil(ControlProfile(cycle: reference.cycle, placements: settings).error)
+        XCTAssertNotNil(ControlProfile(cycle: reference.cycle.reversedCycle, placements: .init()).error)
     }
 
     func testConcurrentReferenceAppOnlyOwnsSharedBindingsWhileRunning() throws {
@@ -82,6 +83,7 @@ final class ControlProfileTests: XCTestCase {
         }
         XCTAssertEqual(reference.owner(of: left, altTabRunning: false, rectangleRunning: true), "Rectangle")
         XCTAssertNil(reference.owner(of: left, altTabRunning: true, rectangleRunning: false))
-        XCTAssertNil(reference.owner(of: .defaultShortcut, altTabRunning: true, rectangleRunning: true))
+        XCTAssertNil(reference.owner(of: Shortcut(keyCode: 40, modifiers: Shortcut.option, display: "⌥K"),
+                                     altTabRunning: true, rectangleRunning: true))
     }
 }

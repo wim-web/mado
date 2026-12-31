@@ -22,7 +22,7 @@ final class PlacementTests: XCTestCase {
             XCTAssertNil(settings.match(keyCode: code, modifiers: Shortcut.option))
             XCTAssertNil(settings.match(keyCode: code, modifiers: modifiers | Shortcut.shift))
         }
-        XCTAssertNil(settings.validationError(launcher: .defaultShortcut))
+        XCTAssertNil(settings.validationError())
     }
 
     func testCornersAndHalfRepeatsKeepTheirAnchoredEdges() {
@@ -122,7 +122,7 @@ final class PlacementTests: XCTestCase {
         var settings = PlacementSettings()
         var custom = CustomPlacement(name: " ", x: 0, y: 0, width: 100, height: 100)
         settings.custom = [custom]
-        XCTAssertNotNil(settings.validationError(launcher: .defaultShortcut))
+        XCTAssertNotNil(settings.validationError())
         custom.name = "全面"
         XCTAssertTrue(custom.isValid)
         custom.x = 1
@@ -164,37 +164,35 @@ final class PlacementTests: XCTestCase {
         let anotherPlacement = Placement.builtIn(.rightHalf)
         var shortcut = try XCTUnwrap(settings.shortcut(for: placement))
         shortcut.display = "別の表記"
-        XCTAssertNotNil(settings.validationError(launcher: shortcut))
+        XCTAssertNotNil(settings.validationError(cycle: shortcut))
         settings.setShortcut(shortcut, for: anotherPlacement)
-        XCTAssertNotNil(settings.validationError(launcher: .defaultShortcut))
+        XCTAssertNotNil(settings.validationError())
         settings.setShortcut(nil, for: placement)
-        XCTAssertNil(settings.validationError(launcher: .defaultShortcut))
+        XCTAssertNil(settings.validationError())
     }
 
     func testExistingSystemBindingsAreOptIn() {
         var settings = PlacementSettings()
         XCTAssertFalse(settings.placements.compactMap(settings.shortcut).contains(where: \.conflictsWithReserved))
-        let launcher = Shortcut(keyCode: 48, modifiers: Shortcut.control, display: "⌃⇥")
+        let cycle = Shortcut(keyCode: 48, modifiers: Shortcut.control, display: "⌃⇥")
         let left = Shortcut(keyCode: 123, modifiers: Shortcut.control | Shortcut.cmd, display: "⌃⌘←")
         settings.setShortcut(left, for: .builtIn(.leftHalf))
-        XCTAssertNil(settings.validationError(launcher: launcher))
+        XCTAssertNil(settings.validationError(cycle: cycle))
         XCTAssertEqual(settings.match(keyCode: 123, modifiers: left.modifiers), .builtIn(.leftHalf))
     }
 
     func testUnsupportedAndReservedBindingsAreRejected() {
         var settings = PlacementSettings()
         let placement = Placement.builtIn(.leftHalf)
-        let ctrlOpt = Shortcut.control | Shortcut.option
         let invalid: [(UInt32, UInt32)] = [
             (0, 0), (0, Shortcut.shift), (0, Shortcut.cmd | 1), (UInt32.max, Shortcut.cmd),
-            (3, ctrlOpt), (7, ctrlOpt), (32, ctrlOpt),
             (43, Shortcut.cmd), (6, Shortcut.cmd), (12, Shortcut.cmd), (1, Shortcut.cmd),
             (53, Shortcut.option), (36, Shortcut.option), (76, Shortcut.option)
         ]
         for (code, modifiers) in invalid {
             let shortcut = Shortcut(keyCode: code, modifiers: modifiers, display: "")
             settings.setShortcut(shortcut, for: placement)
-            XCTAssertNotNil(settings.validationError(launcher: .defaultShortcut),
+            XCTAssertNotNil(settings.validationError(),
                             "Expected a validation error for \(code) + \(modifiers)")
         }
     }

@@ -162,7 +162,7 @@ struct OnboardingClouds: View {
 }
 
 enum PrefsShortcutTarget: Equatable {
-    case launcher, cycle
+    case cycle
     case placement(Placement)
 }
 
@@ -172,11 +172,9 @@ final class PrefsModel: ObservableObject {
         var isError: Bool
     }
 
-    @Published var shortcut: Shortcut
     @Published var autoRestore: Bool
     @Published var placements = PlacementSettings()
     @Published var unavailable: Set<String> = []
-    @Published var launcherUnavailable = false
     @Published var cycleKey: Shortcut?
     @Published var cycleUnavailable = false
     @Published var delegated: [HotKeyAction: String] = [:]
@@ -190,8 +188,7 @@ final class PrefsModel: ObservableObject {
     private var monitor: Any?
     private var resignationObserver: NSObjectProtocol?
 
-    init(shortcut: Shortcut, autoRestore: Bool) {
-        self.shortcut = shortcut
+    init(autoRestore: Bool) {
         self.autoRestore = autoRestore
     }
 
@@ -246,8 +243,6 @@ final class PrefsModel: ObservableObject {
 
     func resetShortcut(for target: PrefsShortcutTarget) {
         switch target {
-        case .launcher:
-            report(apply(placements, launcher: .defaultShortcut), success: "初期設定に戻しました。")
         case .cycle:
             report(apply(placements, cycle: reference.cycle), success: "切り替えキーを初期設定に戻しました。")
         case .placement(let placement):
@@ -283,8 +278,6 @@ final class PrefsModel: ObservableObject {
         let candidate = HotKeyManager.shortcut(for: event)
         let error: String?
         switch target {
-        case .launcher:
-            error = apply(placements, launcher: candidate)
         case .cycle:
             error = apply(placements, cycle: candidate)
         case .placement(let placement):
@@ -296,10 +289,9 @@ final class PrefsModel: ObservableObject {
         report(error, success: "\(candidate.readableDisplay) に設定しました。")
     }
 
-    private func apply(_ settings: PlacementSettings, launcher: Shortcut? = nil, cycle: Shortcut? = nil) -> String? {
-        let profile = ControlProfile(launcher: launcher ?? shortcut, cycle: cycle ?? cycleKey, placements: settings)
+    private func apply(_ settings: PlacementSettings, cycle: Shortcut? = nil) -> String? {
+        let profile = ControlProfile(cycle: cycle ?? cycleKey, placements: settings)
         if let error = profile.error ?? onApply?(profile) { return error }
-        shortcut = profile.launcher
         cycleKey = profile.cycle
         placements = settings
         return nil
@@ -376,7 +368,7 @@ private struct PlacementPreview: View {
             placement = preview.hovered
         }
         return VStack(spacing: 7) {
-            MiniDesktop(icon: nil, rect: placement?.glyphRect ?? CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6),
+            MiniDesktop(rect: placement?.glyphRect ?? CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6),
                         isPlacementPreview: placement != nil)
                 .frame(height: 88)
                 .accessibilityHidden(true)
@@ -437,7 +429,7 @@ struct PreferencesView: View {
 
     @ObservedObject var model: PrefsModel
     @AppStorage(ThumbnailSizePreference.key) private var thumbnailSize: ThumbnailLayout.SizeMode?
-    @State private var page: PrefsPage = .general
+    @State private var page: PrefsPage = .keys
     @State private var preview = PlacementPreviewState()
     @State private var editedPlacement: CustomPlacement?
     @State private var deletedPlacement: CustomPlacement?
@@ -569,7 +561,7 @@ struct PreferencesView: View {
                         Button("配置のキー設定…") { selectPage(.keys) }
                             .controlSize(.small)
                     }
-                    switchingShortcuts
+                    cycleShortcutRow
                     recordingPrompt
                     feedback
                 }
@@ -742,12 +734,9 @@ struct PreferencesView: View {
         screenRecordingGranted = CGPreflightScreenCaptureAccess()
     }
 
-    @ViewBuilder private var switchingShortcuts: some View {
+    private var cycleShortcutRow: some View {
         shortcutRow("窓を切り替える", shortcut: model.cycleKey, target: .cycle,
                     defaultShortcut: model.reference.cycle, unavailable: model.cycleUnavailable)
-        Divider()
-        shortcutRow("検索・配置パネルを開く", shortcut: model.shortcut, target: .launcher,
-                    defaultShortcut: .defaultShortcut, unavailable: model.launcherUnavailable)
     }
 
     @ViewBuilder private var recordingPrompt: some View {
@@ -762,7 +751,7 @@ struct PreferencesView: View {
     private var keysPage: some View {
         VStack(alignment: .leading, spacing: 10) {
             if model.recording == nil {
-                Text("切り替えは ⇧ Shift で逆順になり、修飾キーを離すと確定します。\n検索・配置パネルでは、アプリ名やタイトルで窓を探して配置できます。")
+                Text("切り替えは ⇧ Shift で逆順になり、修飾キーを離すと確定します。")
                     .fixedSize(horizontal: false, vertical: true)
                     .font(.system(size: 12))
                     .foregroundStyle(MadoTheme.textSecondary)
@@ -774,7 +763,7 @@ struct PreferencesView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     card {
-                        VStack(spacing: 6) { switchingShortcuts }
+                        cycleShortcutRow
                     }
                     card {
                         LazyVStack(alignment: .leading, spacing: 5) {
@@ -816,7 +805,6 @@ struct PreferencesView: View {
         let action: HotKeyAction
         switch target {
         case .cycle: action = .cycle(reverse: false)
-        case .launcher: action = .launcher
         case .placement(let placement): action = .placement(placement.id)
         }
         let toggleRecording = {

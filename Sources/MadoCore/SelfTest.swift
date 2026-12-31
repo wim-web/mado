@@ -71,7 +71,7 @@ public enum SelfTest {
         check("undo pops last", undo.pop() == UndoRecord(title: "左半分", changes: [change]))
         check("undo empty", undo.pop() == nil)
 
-        check("default shortcut is not reserved", !Shortcut.defaultShortcut.conflictsWithReserved)
+        check("default placements are valid", PlacementSettings().validationError() == nil)
         let ctrlTab = Shortcut(keyCode: 48, modifiers: Shortcut.control, display: "⌃⇥")
         let ctrlCmdRight = Shortcut(keyCode: 124, modifiers: Shortcut.control | Shortcut.cmd, display: "⌃⌘→")
         check("reserved ctrl+tab detected", ctrlTab.conflictsWithReserved)

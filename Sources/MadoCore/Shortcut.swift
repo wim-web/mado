@@ -11,9 +11,6 @@ public struct Shortcut: Codable, Equatable, Sendable {
     public static let option: UInt32 = 2048
     public static let control: UInt32 = 4096
 
-    /// ⌥⌘K（⌃Tab と ⌃⌘矢印は奪わない）
-    public static let defaultShortcut = Shortcut(keyCode: 40, modifiers: option | cmd, display: "⌥⌘K")
-
     public init(keyCode: UInt32, modifiers: UInt32, display: String) {
         self.keyCode = keyCode
         self.modifiers = modifiers

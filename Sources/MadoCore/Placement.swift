@@ -120,9 +120,6 @@ public struct PlacementSettings: Codable, Equatable, Sendable {
         var isReserved: Bool {
             switch (modifiers, keyCode) {
             case (_, 36), (_, 53), (_, 76): return true
-            case (Shortcut.control | Shortcut.option, 3),
-                 (Shortcut.control | Shortcut.option, 7),
-                 (Shortcut.control | Shortcut.option, 32): return true
             case (Shortcut.cmd, 6), (Shortcut.cmd, 12), (Shortcut.cmd, 1), (Shortcut.cmd, 43): return true
             default: return false
             }
@@ -163,7 +160,7 @@ public struct PlacementSettings: Codable, Equatable, Sendable {
         overrides.removeValue(forKey: id.uuidString)
     }
 
-    public func validationError(launcher: Shortcut, title: String = "検索・配置パネルを開く") -> String? {
+    public func validationError(cycle: Shortcut? = nil) -> String? {
         var ids = Set<UUID>()
         for placement in custom {
             guard placement.isValid else {
@@ -174,8 +171,15 @@ public struct PlacementSettings: Codable, Equatable, Sendable {
             }
         }
 
-        let shortcuts = [(title: title, shortcut: launcher)] + placements.compactMap { placement in
+        var shortcuts = placements.compactMap { placement in
             shortcut(for: placement).map { (title: placement.title, shortcut: $0) }
+        }
+        if let cycle {
+            guard cycle.modifiers & Shortcut.shift == 0 else {
+                return "逆順の切り替えに ⇧ Shift を使います。⇧ Shift を含まないキーを選んでください。"
+            }
+            shortcuts.append(("窓を切り替える", cycle))
+            shortcuts.append(("逆順に切り替える", cycle.reversedCycle))
         }
         let supportedModifiers = Shortcut.cmd | Shortcut.control | Shortcut.option | Shortcut.shift
         var assigned: [Binding: String] = [:]
