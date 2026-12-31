@@ -22,35 +22,13 @@ public struct ControlProfile: Codable, Equatable {
 
     public var error: String? { placements.validationError(cycle: cycle) }
 
-    public static func starting(from saved: Self?, reference: ReferenceShortcuts) -> Self {
-        if let saved, saved.cycle != nil, saved.error == nil { return saved }
-        var placements = saved?.placements ?? PlacementSettings()
-        let builtIns = LayoutKind.allCases.map(Placement.builtIn).filter { !placements.hasOverride(for: $0) }
-        for action in builtIns where reference.disabled.contains(action.id) || reference.rectangle[action.id] != nil {
-            placements.setShortcut(nil, for: action)
-        }
-        for action in builtIns {
-            guard let key = reference.rectangle[action.id] else { continue }
-            var next = placements
-            next.setShortcut(key, for: action)
-            if next.validationError() == nil { placements = next }
-        }
-        let base = Self(cycle: nil, placements: placements)
-        let valid = base.error == nil ? base : Self(cycle: nil, placements: .init())
-        let candidate = Self(cycle: reference.cycle, placements: valid.placements)
-        return candidate.error == nil ? candidate : valid
-    }
-}
+    public static let defaultCycle = Shortcut(keyCode: 48, modifiers: Shortcut.option, display: "⌥⇥")
 
-public extension ReferenceShortcuts {
-    func initialShortcut(for action: Placement) -> Shortcut? {
-        if disabled.contains(action.id) { return nil }
-        return rectangle[action.id] ?? action.defaultShortcut
-    }
-
-    func owner(of key: Shortcut, altTabRunning: Bool, rectangleRunning: Bool) -> String? {
-        if altTabRunning && (cycle.matches(key) || cycle.reversedCycle.matches(key)) { return "AltTab" }
-        if rectangleRunning && rectangle.values.contains(where: { $0.matches(key) }) { return "Rectangle" }
-        return nil
+    public static func starting(from saved: Self?) -> Self {
+        if let saved, saved.error == nil { return saved }
+        let stored = saved?.placements ?? PlacementSettings()
+        let placements = stored.validationError() == nil ? stored : PlacementSettings()
+        let cycle = placements.validationError(cycle: defaultCycle) == nil ? defaultCycle : nil
+        return Self(cycle: cycle, placements: placements)
     }
 }

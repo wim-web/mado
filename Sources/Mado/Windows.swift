@@ -177,13 +177,12 @@ final class PrefsModel: ObservableObject {
     @Published var unavailable: Set<String> = []
     @Published var cycleKey: Shortcut?
     @Published var cycleUnavailable = false
-    @Published var delegated: [HotKeyAction: String] = [:]
-    @Published var reference = ReferenceShortcuts.local()
     @Published private(set) var recording: PrefsShortcutTarget?
     @Published private(set) var feedback: Feedback?
 
     var onApply: ((ControlProfile) -> String?)?
     var onRecordingChange: ((Bool) -> Void)?
+    var onRepeatResizeChange: (() -> Void)?
     var onAutoRestoreChange: ((Bool) -> Void)?
     private var monitor: Any?
     private var resignationObserver: NSObjectProtocol?
@@ -244,12 +243,18 @@ final class PrefsModel: ObservableObject {
     func resetShortcut(for target: PrefsShortcutTarget) {
         switch target {
         case .cycle:
-            report(apply(placements, cycle: reference.cycle), success: "切り替えキーを初期設定に戻しました。")
+            report(apply(placements, cycle: ControlProfile.defaultCycle), success: "切り替えキーを初期設定に戻しました。")
         case .placement(let placement):
             var settings = placements
-            settings.setShortcut(reference.initialShortcut(for: placement), for: placement)
+            settings.resetShortcut(for: placement)
             report(apply(settings), success: "初期設定に戻しました。")
         }
+    }
+
+    func saveSteps(_ steps: [PlacementStep], for placement: Placement) -> String? {
+        var settings = placements
+        settings.setSteps(steps, for: placement)
+        return apply(settings)
     }
 
     func savePlacement(_ placement: CustomPlacement) -> String? {
@@ -428,7 +433,10 @@ struct PreferencesView: View {
     static let contentSize = NSSize(width: 720, height: 500)
 
     @ObservedObject var model: PrefsModel
-    @AppStorage(ThumbnailSizePreference.key) private var thumbnailSize: ThumbnailLayout.SizeMode?
+    @AppStorage(ThumbnailSizePreference.key) private var thumbnailSize = ThumbnailSizePreference.defaultSize
+    @AppStorage(PlacementSettings.repeatResizeKey) private var repeatResize = PlacementSettings.defaultRepeatResize
+    @AppStorage(PlacementInterval.key) private var repeatInterval = PlacementInterval.unlimited
+    @State private var editingRepeat: Placement?
     @State private var page: PrefsPage = .keys
     @State private var preview = PlacementPreviewState()
     @State private var editedPlacement: CustomPlacement?
@@ -444,6 +452,11 @@ struct PreferencesView: View {
         }
         .frame(minWidth: 640, minHeight: 400)
         .background(MadoTheme.panelSolid)
+        .sheet(item: $editingRepeat) { placement in
+            PlacementRepeatEditor(placement: placement, settings: model.placements) {
+                model.saveSteps($0, for: placement)
+            }
+        }
         .sheet(item: $editedPlacement) { placement in
             CustomPlacementEditor(placement: placement, onSave: model.savePlacement)
         }
@@ -608,16 +621,13 @@ struct PreferencesView: View {
                         .font(.system(size: 13, weight: .semibold, design: .rounded))
                         .foregroundStyle(MadoTheme.textPrimary)
                     Spacer()
-                    if thumbnailSize != nil {
-                        Button("AltTabに合わせる") { thumbnailSize = nil }
+                    if thumbnailSize != ThumbnailSizePreference.defaultSize {
+                        Button("初期値に戻す") { thumbnailSize = ThumbnailSizePreference.defaultSize }
                             .controlSize(.small)
                     }
                 }
                 .frame(minHeight: 20)
-                Picker("サムネイルのサイズ", selection: Binding(
-                    get: { thumbnailSize ?? ThumbnailSizePreference.inherited },
-                    set: { thumbnailSize = $0 }
-                )) {
+                Picker("サムネイルのサイズ", selection: $thumbnailSize) {
                     Text("小").tag(ThumbnailLayout.SizeMode.small)
                     Text("中").tag(ThumbnailLayout.SizeMode.medium)
                     Text("大").tag(ThumbnailLayout.SizeMode.large)
@@ -736,7 +746,7 @@ struct PreferencesView: View {
 
     private var cycleShortcutRow: some View {
         shortcutRow("窓を切り替える", shortcut: model.cycleKey, target: .cycle,
-                    defaultShortcut: model.reference.cycle, unavailable: model.cycleUnavailable)
+                    defaultShortcut: ControlProfile.defaultCycle, unavailable: model.cycleUnavailable)
     }
 
     @ViewBuilder private var recordingPrompt: some View {
@@ -772,15 +782,32 @@ struct PreferencesView: View {
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(MadoTheme.textPrimary)
                                 Spacer()
-                                Text("ポインタを重ねて確認・図をクリックして変更")
+                                Text("配置名の下の青い文字から順番を編集")
                                     .font(.system(size: 11))
                                     .foregroundStyle(MadoTheme.textSecondary)
                             }
+                            HStack {
+                                Toggle("連続操作", isOn: $repeatResize)
+                                    .toggleStyle(.switch)
+                                    .tint(MadoTheme.accent)
+                                Spacer()
+                                Picker("キーの間隔", selection: $repeatInterval) {
+                                    ForEach(PlacementInterval.allCases, id: \.self) { interval in
+                                        Text(interval.title).tag(interval)
+                                    }
+                                }
+                                .fixedSize()
+                                .disabled(!repeatResize)
+                            }
+                            .controlSize(.small)
+                            .padding(.vertical, 4)
+                            .onChange(of: repeatResize) { _ in model.onRepeatResizeChange?() }
+                            .onChange(of: repeatInterval) { _ in model.onRepeatResizeChange?() }
                             ForEach(model.placements.placements) { placement in
                                 VStack(spacing: 5) {
                                     Divider()
                                     shortcutRow(placement.title, shortcut: model.placements.shortcut(for: placement),
-                                                target: .placement(placement), defaultShortcut: model.reference.initialShortcut(for: placement),
+                                                target: .placement(placement), defaultShortcut: placement.defaultShortcut,
                                                 unavailable: model.unavailable.contains(placement.id))
                                 }
                                 .contentShape(Rectangle())
@@ -802,11 +829,6 @@ struct PreferencesView: View {
     private func shortcutRow(_ title: String, shortcut: Shortcut?, target: PrefsShortcutTarget,
                              defaultShortcut: Shortcut?, unavailable: Bool = false) -> some View {
         let isRecording = model.recording == target
-        let action: HotKeyAction
-        switch target {
-        case .cycle: action = .cycle(reverse: false)
-        case .placement(let placement): action = .placement(placement.id)
-        }
         let toggleRecording = {
             if isRecording { model.stopRecording() }
             else { model.startRecording(target) }
@@ -828,12 +850,26 @@ struct PreferencesView: View {
                     .foregroundStyle(MadoTheme.textPrimary)
                     .lineLimit(1)
                     .help(title)
-                if let owner = model.delegated[action] {
-                    Text("\(owner) が使用中")
+                if case .placement(let placement) = target {
+                    let summary = model.placements.repeatSummary(for: placement)
+                    Button {
+                        editingRepeat = placement
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(summary).lineLimit(1)
+                            Image(systemName: "chevron.right").font(.system(size: 9))
+                        }
                         .font(.system(size: 11))
-                        .foregroundStyle(MadoTheme.textSecondary)
-                        .help("\(owner) を終了すると Mado がこのキーを使います。")
-                } else if unavailable {
+                        .foregroundStyle(MadoTheme.accent)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(model.recording != nil)
+                    .help("連続操作を編集（\(summary)）")
+                    .accessibilityLabel("「\(title)」の連続操作を編集")
+                    .accessibilityValue(summary)
+                }
+                if unavailable {
                     Label("キーを登録できません", systemImage: "exclamationmark.triangle")
                         .font(.system(size: 11))
                         .foregroundStyle(MadoTheme.danger)
@@ -967,7 +1003,7 @@ struct PreferencesView: View {
     }
 }
 
-private struct PlacementDiagram: View {
+struct PlacementDiagram: View {
     let rect: CGRect
 
     var body: some View {

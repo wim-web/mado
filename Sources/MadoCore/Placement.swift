@@ -89,9 +89,20 @@ public enum Placement: Equatable, Identifiable, Sendable {
     }
 
     public func frame(visibleFrame: CGRect, currentFrame: CGRect, repeated: Bool = false) -> CGRect {
+        guard repeated else { return baseFrame(visibleFrame: visibleFrame, currentFrame: currentFrame) }
+        let frames = PlacementSettings().frames(for: self, visibleFrame: visibleFrame, currentFrame: currentFrame)
+        func distance(_ frame: CGRect) -> CGFloat {
+            abs(frame.minX - currentFrame.minX) + abs(frame.minY - currentFrame.minY)
+                + abs(frame.maxX - currentFrame.maxX) + abs(frame.maxY - currentFrame.maxY)
+        }
+        let current = frames.indices.min { distance(frames[$0]) < distance(frames[$1]) } ?? 0
+        return frames[(current + 1) % frames.count]
+    }
+
+    func baseFrame(visibleFrame: CGRect, currentFrame: CGRect) -> CGRect {
         switch self {
         case .builtIn(let kind):
-            return LayoutCalculator.frame(for: kind, visibleFrame: visibleFrame, currentFrame: currentFrame, repeated: repeated)
+            return LayoutCalculator.frame(for: kind, visibleFrame: visibleFrame, currentFrame: currentFrame)
         case .custom(let placement):
             guard let rect = placement.normalizedRect else { return currentFrame }
             return CGRect(x: visibleFrame.minX + rect.minX * visibleFrame.width,
@@ -103,6 +114,13 @@ public enum Placement: Equatable, Identifiable, Sendable {
 }
 
 public struct PlacementSettings: Codable, Equatable, Sendable {
+    public static let repeatResizeKey = "repeatResize"
+    public static let defaultRepeatResize = true
+
+    public static func repeatResizeEnabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: repeatResizeKey) as? Bool ?? defaultRepeatResize
+    }
+
     private enum ShortcutOverride: Codable, Equatable, Sendable {
         case assigned(Shortcut)
         case disabled
@@ -128,15 +146,33 @@ public struct PlacementSettings: Codable, Equatable, Sendable {
 
     public var custom: [CustomPlacement] = []
     private var overrides: [String: ShortcutOverride] = [:]
+    private var stepOverrides: [String: [PlacementStep]]?
+
+    public func steps(for placement: Placement) -> [PlacementStep] {
+        stepOverrides?[placement.id] ?? placement.defaultSteps
+    }
+
+    public mutating func setSteps(_ steps: [PlacementStep], for placement: Placement) {
+        var overrides = stepOverrides ?? [:]
+        overrides[placement.id] = steps == placement.defaultSteps ? nil : steps
+        stepOverrides = overrides.isEmpty ? nil : overrides
+    }
+
+    public func frames(for placement: Placement, visibleFrame: CGRect, currentFrame: CGRect) -> [CGRect] {
+        var current = placement.baseFrame(visibleFrame: visibleFrame, currentFrame: currentFrame)
+        var frames = [current]
+        for step in steps(for: placement) {
+            guard let next = step.frame(for: placement, in: self, visibleFrame: visibleFrame, currentFrame: current) else { continue }
+            frames.append(next)
+            current = next
+        }
+        return frames
+    }
 
     public init() {}
 
     public var placements: [Placement] {
         LayoutKind.allCases.map(Placement.builtIn) + custom.map(Placement.custom)
-    }
-
-    func hasOverride(for placement: Placement) -> Bool {
-        overrides[placement.id] != nil
     }
 
     public func shortcut(for placement: Placement) -> Shortcut? {
@@ -158,6 +194,9 @@ public struct PlacementSettings: Codable, Equatable, Sendable {
     public mutating func removeCustom(id: UUID) {
         custom.removeAll { $0.id == id }
         overrides.removeValue(forKey: id.uuidString)
+        stepOverrides?.removeValue(forKey: id.uuidString)
+        stepOverrides = stepOverrides?.mapValues { $0.filter { $0 != .placement(id.uuidString) } }
+        if stepOverrides?.isEmpty == true { stepOverrides = nil }
     }
 
     public func validationError(cycle: Shortcut? = nil) -> String? {

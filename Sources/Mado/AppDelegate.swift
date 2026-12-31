@@ -57,11 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var prefsWindow: NSWindow?
     private var prefsModel: PrefsModel?
     private let hotKeys = HotKeyManager()
-    private var reference = ReferenceShortcuts.local()
     private var cycleKey: Shortcut?
     private let cycle = WindowCycleController()
-    private var lastPlacement: (id: String, window: ManagedWindow.Handle, frame: CGRect)?
-    private var delegatedKeys: [HotKeyAction: String] = [:]
+    private var lastPlacement: LastPlacement<ManagedWindow.Handle>?
     private let layoutStore = LayoutStore()
     private var undoHistory = UndoHistory()
     private var lastWindowIdentity: WindowIdentity?
@@ -87,11 +85,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         setupMenus()
         setupStatusItem()
         registerCurrentKeys()
-        let center = NSWorkspace.shared.notificationCenter
-        for event in [NSWorkspace.willLaunchApplicationNotification, NSWorkspace.didLaunchApplicationNotification,
-                      NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification] {
-            center.addObserver(self, selector: #selector(referenceAppChanged(_:)), name: event, object: nil)
-        }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         updateSubscription = updater.$hasUpdate.removeDuplicates().sink { [weak self] available in
             self?.updateStatusButton(hasUpdate: available)
@@ -126,7 +119,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        NSWorkspace.shared.notificationCenter.removeObserver(self)
         cycle.cancel()
         hotKeys.unregister()
         AccessibilityPermissionGuide.shared.dismiss()
@@ -141,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func loadPreferences() {
         let decoder = JSONDecoder()
         let saved = defaults.data(forKey: "controls").flatMap { try? decoder.decode(ControlProfile.self, from: $0) }
-        let profile = ControlProfile.starting(from: saved, reference: reference)
+        let profile = ControlProfile.starting(from: saved)
         cycleKey = profile.cycle
         placements = profile.placements
         if saved != profile, profile.error == nil, let data = try? JSONEncoder().encode(profile) {
@@ -295,33 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         ControlProfile(cycle: cycleKey, placements: placements)
     }
 
-    @objc private func referenceAppChanged(_ notification: Notification) {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let id = app.bundleIdentifier, id == "com.lwouis.alt-tab-macos" || id == "com.knollsoft.Rectangle" else { return }
-        guard prefsModel?.recording == nil else { return }
-        if notification.name == NSWorkspace.willLaunchApplicationNotification {
-            failedKeys = register(controls.bindings, launching: id)
-            updateConflicts()
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                guard let self, self.prefsModel?.recording == nil else { return }
-                self.registerCurrentKeys()
-            }
-        }
-    }
-
-    private func register(_ keys: [HotKeyAction: Shortcut], launching: String? = nil) -> Set<HotKeyAction> {
-        reference = ReferenceShortcuts.local()
-        prefsModel?.reference = reference
-        func isRunning(_ id: String) -> Bool {
-            launching == id || NSRunningApplication.runningApplications(withBundleIdentifier: id).contains { !$0.isTerminated }
-        }
-        let altTabRunning = isRunning("com.lwouis.alt-tab-macos")
-        let rectangleRunning = isRunning("com.knollsoft.Rectangle")
-        delegatedKeys = keys.compactMapValues {
-            reference.owner(of: $0, altTabRunning: altTabRunning, rectangleRunning: rectangleRunning)
-        }
-        let failures = hotKeys.update(keys.filter { delegatedKeys[$0.key] == nil }) { [weak self] action in
+    private func register(_ keys: [HotKeyAction: Shortcut]) -> Set<HotKeyAction> {
+        let failures = hotKeys.update(keys) { [weak self] action in
             MainActor.assumeIsolated { self?.handleHotKey(action) }
         }
         return Set(failures.keys)
@@ -335,7 +302,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func updateConflicts() {
         prefsModel?.unavailable = unavailable
         prefsModel?.cycleUnavailable = failedKeys.contains(.cycle(reverse: false)) || failedKeys.contains(.cycle(reverse: true))
-        prefsModel?.delegated = delegatedKeys
     }
 
     private func applyControls(_ profile: ControlProfile) -> String? {
@@ -426,7 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             pm.placements = placements
             pm.unavailable = unavailable
             pm.cycleKey = cycleKey
-            pm.reference = reference
+            pm.onRepeatResizeChange = { [weak self] in self?.lastPlacement = nil }
             pm.onApply = { [weak self] in self?.applyControls($0) }
             pm.onRecordingChange = { [weak self] recording in
                 if recording { self?.hotKeys.unregister() }
@@ -566,22 +532,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             showAlert("画面情報を取得できません")
             return
         }
-        let repeated = reference.repeatResize && lastPlacement.map {
-            $0.id == kind.id && $0.window == w.handle &&
-            abs($0.frame.minX - w.frame.minX) <= 2 && abs($0.frame.minY - w.frame.minY) <= 2 &&
-            abs($0.frame.width - w.frame.width) <= 2 && abs($0.frame.height - w.frame.height) <= 2
-        } == true
-        let target = kind.frame(visibleFrame: display.visibleFrame, currentFrame: w.frame, repeated: repeated)
-        if target == w.frame {
-            lastPlacement = (kind.id, w.handle, w.frame)
-            return
-        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let (index, target) = placements.nextPlacement(
+            for: kind, window: w.handle, visibleFrame: display.visibleFrame, currentFrame: w.frame,
+            previous: lastPlacement, time: now, defaults: defaults
+        )
         do {
-            try WindowManager.setFrame(target, for: w)
-            lastPlacement = (kind.id, w.handle, WindowManager.focusFrame(of: w) ?? target)
+            if target != w.frame { try WindowManager.setFrame(target, for: w) }
+            let actual = target == w.frame ? w.frame : WindowManager.focusFrame(of: w) ?? target
+            lastPlacement = LastPlacement(id: kind.id, window: w.handle, frame: actual, time: now, index: index)
+            guard target != w.frame else { return }
             undoHistory.push(UndoRecord(title: kind.title, changes: [FrameChange(identity: w.identity, frame: w.frame)]))
             lastWindowIdentity = w.identity
         } catch {
+            lastPlacement = nil
             showAlert("「\(w.displayTitle)」: \(error.localizedDescription)")
         }
     }

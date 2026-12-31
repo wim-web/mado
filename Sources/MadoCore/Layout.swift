@@ -37,13 +37,8 @@ public enum LayoutKind: String, Codable, CaseIterable, Sendable {
 public enum LayoutCalculator {
     /// 可視領域（Dock とメニューバーを除いた領域）内に配置する矩形を返す。
     /// すべて AppKit 座標。可視領域が縦置き・負座標でもそのまま成立する。
-    public static func frame(for kind: LayoutKind, visibleFrame: CGRect, currentFrame: CGRect,
+    public static func frame(for kind: LayoutKind, visibleFrame v: CGRect, currentFrame: CGRect,
                              minimumSize: CGSize = CGSize(width: 120, height: 80)) -> CGRect {
-        frame(for: kind, visibleFrame: visibleFrame, currentFrame: currentFrame, minimumSize: minimumSize, repeated: false)
-    }
-
-    static func frame(for kind: LayoutKind, visibleFrame v: CGRect, currentFrame: CGRect,
-                      minimumSize: CGSize = CGSize(width: 120, height: 80), repeated: Bool) -> CGRect {
         func integral(_ r: CGRect) -> CGRect {
             let x = r.minX.rounded(.down)
             let y = r.minY.rounded(.down)
@@ -57,17 +52,6 @@ public enum LayoutCalculator {
                    width: width, height: height)
         }
 
-        func cycle(_ first: CGRect, _ others: CGRect...) -> CGRect {
-            guard repeated else { return integral(first) }
-            let frames = ([first] + others).map(integral)
-            func distance(_ frame: CGRect) -> CGFloat {
-                abs(frame.minX - currentFrame.minX) + abs(frame.minY - currentFrame.minY)
-                    + abs(frame.maxX - currentFrame.maxX) + abs(frame.maxY - currentFrame.maxY)
-            }
-            let current = frames.indices.min { distance(frames[$0]) < distance(frames[$1]) } ?? 0
-            return frames[(current + 1) % frames.count]
-        }
-
         switch kind {
         case .maximize:
             return integral(v)
@@ -78,15 +62,11 @@ public enum LayoutCalculator {
             let halfWidth = (v.width / 2).rounded(.down)
             let firstWidth = kind == .rightHalf ? v.width - halfWidth : halfWidth
             let height = isHalf ? v.height : (v.height / 2).rounded(.down)
-            return cycle(anchored(width: firstWidth, height: height, right: right, top: top),
-                         anchored(width: (v.width * 2 / 3).rounded(.down), height: height, right: right, top: top),
-                         anchored(width: (v.width / 3).rounded(.down), height: height, right: right, top: top))
+            return integral(anchored(width: firstWidth, height: height, right: right, top: top))
         case .topHalf, .bottomHalf:
             let top = kind == .topHalf
             let halfHeight = (v.height / 2).rounded(.down)
-            return cycle(anchored(width: v.width, height: top ? v.height - halfHeight : halfHeight, top: top),
-                         anchored(width: v.width, height: (v.height * 2 / 3).rounded(.down), top: top),
-                         anchored(width: v.width, height: (v.height / 3).rounded(.down), top: top))
+            return integral(anchored(width: v.width, height: top ? v.height - halfHeight : halfHeight, top: top))
         case .firstThird, .centerThird, .lastThird, .firstTwoThirds, .lastTwoThirds:
             let landscape = v.width > v.height
             let span = landscape ? v.width : v.height
@@ -100,11 +80,11 @@ public enum LayoutCalculator {
             let ends = outerThirds(third)
             let middle = landscape ? ends.first.offsetBy(dx: third, dy: 0) : ends.last.offsetBy(dx: 0, dy: third)
             switch kind {
-            case .firstThird: return cycle(ends.first, middle, ends.last)
-            case .lastThird: return cycle(ends.last, middle, ends.first)
+            case .firstThird: return integral(ends.first)
+            case .lastThird: return integral(ends.last)
             case .firstTwoThirds, .lastTwoThirds:
                 let ends = outerThirds((span * 2 / 3).rounded(.down))
-                return kind == .firstTwoThirds ? cycle(ends.first, ends.last) : cycle(ends.last, ends.first)
+                return integral(kind == .firstTwoThirds ? ends.first : ends.last)
             default: return integral(middle)
             }
         case .larger, .smaller:
